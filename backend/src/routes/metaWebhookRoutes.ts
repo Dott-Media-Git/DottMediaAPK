@@ -21,6 +21,7 @@ import fs from 'fs';
 import path from 'path';
 import { firestore } from '../db/firestore.js';
 import {
+  isOptOutText,
   recordOptOutIfRequested,
   recordOutreachOptIn,
 } from '../services/outreachConsentService.js';
@@ -31,7 +32,8 @@ import {
 } from '../services/commentToDmService.js';
 import { supabaseFallbackService } from '../services/supabaseFallbackService.js';
 import { verifyMetaWebhookSignature } from '../utils/metaWebhookSignature';
-import { storeFacebookPageEvents } from '../services/facebookPageWebhook';
+import { isInMessengerReplyWindow, storeFacebookPageEvents, type FacebookPageMessage } from '../services/facebookPageWebhook';
+import { replyWithDeadline } from '../services/replyWithDeadline';
 
 const router = Router();
 const verifyToken = process.env.META_VERIFY_TOKEN ?? process.env.VERIFY_TOKEN;
@@ -47,6 +49,50 @@ const KNOWN_FALLBACK_CONTEXTS = [
   { userId: 'HAo6YtFvhKgSySa8EoERKYYq2IV2', objectName: 'dott-main-meta-accounts.json' },
   { userId: 'cMPZQccGggbhZe9dbvtxFmBehP02', objectName: 'aux-wellness-meta-accounts.json' },
 ] as const;
+
+async function replyToOptedInPageMessage(event: FacebookPageMessage) {
+  let replyConfirmed = false;
+  try {
+    if (isOptOutText(event.message)) {
+      await recordOptOutIfRequested({ platform: 'facebook', ownerId: event.ownerId, recipientId: event.senderId, text: event.message });
+      return;
+    }
+    const stored = await supabaseFallbackService.getSocialAccounts(event.ownerId, { includePrivate: true });
+    const page = stored?.socialAccounts?.facebook as { pageId?: string; pageName?: string; accessToken?: string } | undefined;
+    if (page?.pageId !== event.pageId || !page.accessToken) throw new Error('Page credential unavailable');
+    const fallback = `Thanks for contacting ${page.pageName || 'us'}! Please share a few details so our team can help.`;
+    const reply = await replyWithDeadline(
+      generateReply(event.message, 'facebook', event.ownerId, 'message', { pageId: event.pageId }),
+      fallback,
+      4000,
+    );
+    const binding = await supabaseFallbackService.findFacebookPageBinding(event.pageId);
+    if (!binding?.messengerAutoReplySince || binding.userId !== event.ownerId ||
+      event.timestamp < binding.messengerAutoReplySince || !isInMessengerReplyWindow(event.timestamp)) return;
+    const version = process.env.META_GRAPH_VERSION ?? 'v25.0';
+    const text = `Automated reply · ${reply.trim() || fallback}`.slice(0, 2000);
+    const { data } = await axios.post(
+      `https://graph.facebook.com/${encodeURIComponent(version)}/${encodeURIComponent(event.pageId)}/messages`,
+      { recipient: { id: event.senderId }, messaging_type: 'RESPONSE', message: { text } },
+      { headers: { Authorization: `Bearer ${page.accessToken}` }, timeout: 8000 },
+    );
+    if (!data?.message_id) throw new Error('Missing Messenger send receipt');
+    replyConfirmed = true;
+    await supabaseFallbackService.updateInboundMessage(event.id, { status: 'sent', reply: text, error: null });
+  } catch (error) {
+    if (replyConfirmed) {
+      console.warn('[meta-webhook] Messenger acknowledged the reply, but the inbox receipt could not be saved');
+      return;
+    }
+    const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+    const code = axios.isAxiosError(error) ? error.response?.data?.error?.code : undefined;
+    console.warn('[meta-webhook] Messenger reply could not be confirmed', { status, code });
+    await supabaseFallbackService.updateInboundMessage(event.id, {
+      status: 'failed',
+      error: status ? `Messenger request failed (HTTP ${status})` : 'Messenger reply could not be confirmed',
+    }).catch(() => console.warn('[meta-webhook] Messenger status could not be saved'));
+  }
+}
 const KNOWN_META_ACCOUNTS = [
   {
     userId: 'HAo6YtFvhKgSySa8EoERKYYq2IV2',
@@ -474,19 +520,23 @@ router.post('/meta/webhook', async (req, res) => {
       }
       if (!Array.isArray(body.entry)) return res.sendStatus(400);
       try {
-        const eventOwners = new Map<string, string>();
+          const eventOwners = new Map<string, { userId: string; messengerAutoReplySince?: number }>();
         const newEntries: any[] = [];
         const existingEntries: any[] = [];
         for (const entry of body.entry) {
           const pageId = String(entry?.id ?? '');
           const binding = await supabaseFallbackService.findFacebookPageBinding(pageId);
           if (!binding) continue;
-          if (binding.eventsOnly) { eventOwners.set(pageId, binding.userId); newEntries.push(entry); }
+            if (binding.eventsOnly) { eventOwners.set(pageId, binding); newEntries.push(entry); }
           else existingEntries.push(entry);
         }
         await storeFacebookPageEvents({ entry: newEntries }, {
-          findOwner: async pageId => eventOwners.get(pageId) ?? null,
+            findOwner: async pageId => eventOwners.get(pageId)?.userId ?? null,
           reserve: event => supabaseFallbackService.reserveInboundMessage(event),
+            onNewMessage: async event => {
+              const since = eventOwners.get(event.pageId)?.messengerAutoReplySince;
+              if (since && event.timestamp >= since) await replyToOptedInPageMessage(event);
+            },
         });
         if (!existingEntries.length) return res.sendStatus(200);
         // Existing Page subscriptions retain their established processing path.

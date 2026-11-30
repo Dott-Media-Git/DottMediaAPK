@@ -27,3 +27,27 @@ test('storage errors propagate so Meta can retry', async () => {
     findOwner: async () => 'owner', reserve: async () => { throw new Error('storage unavailable'); },
   }), /storage unavailable/);
 });
+
+test('only a fresh, correctly addressed, newly stored DM can trigger a reply', async () => {
+  const saved = new Set<string>();
+  const replies: string[] = [];
+  const dm = (mid: string, timestamp: number, recipient = 'page') => ({
+    sender: { id: 'visitor' }, recipient: { id: recipient }, timestamp, message: { mid, text: 'Hello' },
+  });
+  const now = Date.now();
+  const body = { entry: [{ id: 'page', messaging: [
+    dm('fresh', now), dm('fresh', now), dm('old', now - 86_401_000), dm('future', now + 120_000),
+    dm('wrong-page', now, 'other'), { ...dm('no-recipient', now), recipient: undefined },
+  ] }] };
+  await storeFacebookPageEvents(body, {
+    findOwner: async () => 'owner',
+    reserve: async (event) => {
+      if (saved.has(event.id)) return false;
+      saved.add(event.id);
+      return true;
+    },
+    onNewMessage: async event => { replies.push(event.id); },
+  });
+  assert.deepEqual(replies, ['facebook_page_dm_page_fresh']);
+  assert.equal(saved.has('facebook_page_dm_page_wrong-page'), false);
+});

@@ -1210,7 +1210,7 @@ class SupabaseFallbackService {
     };
   }
 
-  async findFacebookPageBinding(pageId: string): Promise<{ userId: string; eventsOnly: boolean } | null> {
+  async findFacebookPageBinding(pageId: string) {
     if (!this.isConfigured() || !pageId) throw new Error('Page account lookup is unavailable');
     const rows = await this.request<any[]>('GET', 'dott_social_accounts', {
       params: { 'accounts->facebook->>pageId': `eq.${pageId}`, select: 'user_id,accounts', limit: 20 },

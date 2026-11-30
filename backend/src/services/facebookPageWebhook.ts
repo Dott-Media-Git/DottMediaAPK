@@ -1,9 +1,18 @@
 type EventRecord = { id: string; channel: string; senderId: string; message: string; messageType: string;
   status: string; payload: Record<string, unknown> };
 
+export type FacebookPageMessage = {
+  id: string; pageId: string; ownerId: string; senderId: string; message: string; timestamp: number;
+};
+
+export function isInMessengerReplyWindow(timestamp: number, now = Date.now()) {
+  return Number.isFinite(timestamp) && timestamp <= now + 60_000 && now - timestamp < 24 * 60 * 60_000;
+}
+
 export async function storeFacebookPageEvents(body: any, dependencies: {
   findOwner: (pageId: string) => Promise<string | null>;
   reserve: (event: EventRecord) => Promise<boolean>;
+  onNewMessage?: (message: FacebookPageMessage) => Promise<void>;
 }) {
   for (const entry of body.entry) {
     const pageId = String(entry?.id ?? '');
@@ -23,9 +32,17 @@ export async function storeFacebookPageEvents(body: any, dependencies: {
       const senderId = String(event?.sender?.id ?? '');
       const id = String(event?.message?.mid ?? '');
       if (!id || !senderId || senderId === pageId || event?.message?.is_echo || !event?.message?.text) continue;
-      await dependencies.reserve({ id: `facebook_page_dm_${pageId}_${id}`, channel: 'facebook',
-        senderId, message: String(event.message.text), messageType: 'dm', status: 'received',
+      if (event?.recipient?.id && String(event.recipient.id) !== pageId) continue;
+      const recordId = `facebook_page_dm_${pageId}_${id}`;
+      const message = String(event.message.text).trim();
+      if (!message) continue;
+      const stored = await dependencies.reserve({ id: recordId, channel: 'facebook',
+        senderId, message, messageType: 'dm', status: 'received',
         payload: { ownerId, accountId: pageId, source: 'page_webhook' } });
+      const timestamp = Number(event.timestamp);
+      if (stored && String(event?.recipient?.id ?? '') === pageId && isInMessengerReplyWindow(timestamp)) {
+        await dependencies.onNewMessage?.({ id: recordId, pageId, ownerId, senderId, message, timestamp });
+      }
     }
   }
 }
