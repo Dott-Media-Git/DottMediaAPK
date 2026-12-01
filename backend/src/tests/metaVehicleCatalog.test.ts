@@ -7,7 +7,7 @@ const vehicle = {
   make: 'Ford', model: 'Ranger', year: '2021', vin: 'DEMOCHASSIS001', exteriorColor: 'White',
   bodyStyle: 'PICKUP', condition: 'USED', mileage: '12300', mileageUnit: 'KM', price: '110000000', currency: 'UGX',
   listingUrl: 'https://inventory.example/listings/104', images: ['https://inventory.example/listings/104.jpg'],
-  city: 'Kampala', country: 'UG',
+  streetAddress: '10 Example Road', city: 'Kampala', region: 'Kampala', country: 'UG',
 };
 
 test('a stable stock ID upserts the intended vehicle in the quoted currency', () => {
@@ -20,6 +20,9 @@ test('a stable stock ID upserts the intended vehicle in the quoted currency', ()
   assert.equal(request.data.price, '110000000 UGX');
   assert.deepEqual(request.data.mileage, { value: '12300', unit: 'KM' });
   assert.deepEqual(request.data.image, [{ url: vehicle.images[0] }]);
+  assert.deepEqual(request.data.address, { addr1: vehicle.streetAddress, city: vehicle.city, region: vehicle.region, country: vehicle.country });
+  assert.equal(inventoryInput.safeParse({ ...vehicle, streetAddress: '' }).success, false);
+  assert.equal(inventoryInput.safeParse({ ...vehicle, region: '' }).success, false);
   assert.equal(inventoryInput.safeParse({ ...vehicle, listingUrl: 'not-a-url' }).success, false);
   assert.equal(inventoryInput.safeParse({ ...vehicle, images: ['http://inventory.example/car.jpg'] }).success, false);
 });

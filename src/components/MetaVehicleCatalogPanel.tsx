@@ -12,7 +12,7 @@ const fields = [
   ['exteriorColor', 'Exterior color'], ['bodyStyle', 'Body style'], ['condition', 'Condition'],
   ['mileage', 'Mileage'], ['mileageUnit', 'Mileage unit'], ['price', 'Price'],
   ['currency', 'Currency code'], ['listingUrl', 'Public listing URL'], ['images', 'Public photo URLs'],
-  ['city', 'City'], ['country', 'Country code'],
+  ['streetAddress', 'Street address'], ['city', 'City'], ['region', 'Region or district'], ['country', 'Country code'],
 ] as const;
 const hints: Record<string, string> = {
   bodyStyle: 'SUV, SEDAN, PICKUP, COUPE, HATCHBACK, WAGON, VAN, CONVERTIBLE or OTHER',

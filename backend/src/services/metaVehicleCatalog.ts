@@ -29,7 +29,9 @@ export const inventoryInput = z.discriminatedUnion('operation', [
     currency: z.string().trim().regex(/^[A-Z]{3}$/),
     listingUrl: httpsUrl,
     images: z.array(httpsUrl).min(1).max(10),
+    streetAddress: text(200),
     city: text(100),
+    region: text(100),
     country: z.string().trim().regex(/^[A-Z]{2}$/),
   }),
   z.object({ operation: z.literal('unavailable'), stockId }),
@@ -52,7 +54,7 @@ export function inventoryBatch(item: z.infer<typeof inventoryInput>) {
     price: item.price + ' ' + item.currency,
     url: item.listingUrl,
     image: [...new Set(item.images)].map(url => ({ url })),
-    address: { city: item.city, country: item.country },
+    address: { addr1: item.streetAddress, city: item.city, region: item.region, country: item.country },
   } : { vehicle_id: item.stockId, availability: 'NOT_AVAILABLE' };
   return {
     item_type: 'VEHICLE',
