@@ -31,6 +31,7 @@ import contentRoutes from './routes/contentRoutes';
 import footballTrendRoutes from './routes/footballTrendRoutes';
 import trendRoutes from './routes/trendRoutes';
 import socialRoutes from './routes/socialRoutes';
+import metaVehicleCatalogRoutes from './routes/metaVehicleCatalogRoutes';
 import { createGalleryAutoPostRouter } from './routes/galleryAutoPostRoutes';
 import { galleryAutoPostService } from './services/galleryAutoPostRuntime';
 import metaWebhookRoutes from './routes/metaWebhookRoutes';
@@ -233,6 +234,7 @@ app.use('/api/gallery/autopost', createGalleryAutoPostRouter(
   galleryAutoPostService, userId => autoPostService.galleryConnectedPlatforms(userId), requireFirebaseStrict,
 ));
 app.use('/api', socialRoutes);
+app.use('/api', metaVehicleCatalogRoutes);
 app.use('/api', metaAdsRoutes);
 app.use('/api', billingRoutes);
 app.use('/', metaIntegrationRoutes);

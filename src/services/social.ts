@@ -348,6 +348,16 @@ export type FacebookPageEvent = { id: string; text: string | null; type: 'commen
 export const fetchFacebookPageEvents = (): Promise<{ events: FacebookPageEvent[] }> =>
   authedFetch('/api/social/facebook/page-events', { cache: 'no-store' });
 
+export type MetaVehicleCatalog = { id: string; name: string; businessName: string };
+export const fetchMetaVehicleCatalogs = (): Promise<{ catalogs: MetaVehicleCatalog[]; canImportCarMarket: boolean }> =>
+  authedFetch('/api/social/facebook/catalogs', { cache: 'no-store' });
+export const previewCatalogVehicle = (listingUrl: string): Promise<Record<string, string | string[]>> =>
+  authedFetch('/api/social/facebook/catalogs/car-market-preview', { method: 'POST', body: JSON.stringify({ listingUrl }) });
+export const submitCatalogVehicle = (catalogId: string, vehicle: Record<string, string | string[]>): Promise<{ handle: string; warning: boolean }> =>
+  authedFetch(`/api/social/facebook/catalogs/${encodeURIComponent(catalogId)}/vehicles`, { method: 'POST', body: JSON.stringify(vehicle) });
+export const checkCatalogVehicle = (catalogId: string, handle: string): Promise<{ status: 'pending' | 'complete' | 'warnings' | 'failed' }> =>
+  authedFetch(`/api/social/facebook/catalogs/${encodeURIComponent(catalogId)}/status`, { method: 'POST', body: JSON.stringify({ handle }) });
+
 export type InstagramInboxMessage = {
   id: string;
   platform: 'instagram' | string;

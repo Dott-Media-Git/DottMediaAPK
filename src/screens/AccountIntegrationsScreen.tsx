@@ -6,6 +6,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { doc, getDoc } from 'firebase/firestore';
 import TikTokPostComposer from '@components/TikTokPostComposer';
 import { FacebookPageActivity } from '@components/FacebookPageActivity';
+import MetaVehicleCatalogPanel from '@components/MetaVehicleCatalogPanel';
 import { DMButton } from '@components/DMButton';
 import { colors } from '@constants/colors';
 
@@ -1030,7 +1031,7 @@ export const AccountIntegrationsScreen: React.FC = () => {
                 )}
               </View>
 
-              {platform === 'facebook' && connected ? <FacebookPageActivity /> : null}
+              {platform === 'facebook' && connected ? <><FacebookPageActivity /><MetaVehicleCatalogPanel /></> : null}
               {platform==='tiktok'&&connected&&<View style={styles.integrationBody}><DMButton title={t('Review & post a video')} onPress={()=>setShowTikTokComposer(true)}/></View>}
               {!connected && isExpanded ? (
                 <View style={styles.integrationBody}>
