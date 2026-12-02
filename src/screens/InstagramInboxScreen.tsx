@@ -16,7 +16,6 @@ import { colors } from '@constants/colors';
 import { useAuth } from '@context/AuthContext';
 import {
   fetchInstagramInbox,
-  fetchSocialStatus,
   syncInstagramInbox,
   replyToInstagramInboxMessage,
   updateInstagramAutoResponse,
@@ -50,40 +49,19 @@ export const InstagramInboxScreen: React.FC = () => {
   const [notice, setNotice] = useState<string | null>(null);
   const syncInFlightRef = useRef(false);
 
-  const load = useCallback(async (showRefresh = false) => {
+  const load = useCallback(async (refreshFromInstagram = false) => {
     if (!state.user || syncInFlightRef.current) return;
     syncInFlightRef.current = true;
-    if (showRefresh) setRefreshing(true);
-    else setLoading(true);
+    if (refreshFromInstagram) setRefreshing(true);
     try {
-      let syncNotice: string | null = null;
-      let syncResult: Awaited<ReturnType<typeof syncInstagramInbox>> | null = null;
-      try {
-        syncResult = await syncInstagramInbox();
-      } catch (error: any) {
-        // The inbox remains readable if Meta is temporarily unavailable; show
-        // the safe sync reason while still loading any messages already stored.
-        syncNotice = error?.message ?? 'Instagram inbox sync is temporarily unavailable.';
-      }
       const inbox = await fetchInstagramInbox();
-      if (!inbox.autoResponseEnabled && !inbox.messages.length && syncResult?.messages?.length) {
-        inbox.messages = syncResult.messages;
-      }
-      // Social Integrations and the inbox share the same authenticated
-      // connection status. If an older inbox record is missing private fields,
-      // preserve the truthful connected state reported by the status endpoint.
-      if (!inbox.connection.connected) {
-        try {
-          const socialStatus = await fetchSocialStatus();
-          if (socialStatus.status?.instagram || Boolean(syncResult?.conversations)) {
-            inbox.connection = { ...inbox.connection, connected: true };
-          }
-        } catch {
-          // Keep the inbox response if the secondary status check is down.
-        }
-      }
       setData(inbox);
-      setNotice(syncNotice);
+      setNotice(null);
+      setLoading(false);
+      if (refreshFromInstagram && inbox.connection.connected && !inbox.autoResponseEnabled && inbox.autoResponsePreferenceKnown !== false) {
+        await syncInstagramInbox();
+        setData(await fetchInstagramInbox());
+      }
     } catch (error: any) {
       setNotice(error?.message ?? 'Unable to load Instagram messages.');
     } finally {
@@ -99,25 +77,33 @@ export const InstagramInboxScreen: React.FC = () => {
 
   useEffect(() => {
     if (!state.user) return;
-    const interval = setInterval(() => {
-      void load(true);
-    }, 30_000);
+    const interval = setInterval(() => { void load(); }, 30_000);
     return () => clearInterval(interval);
   }, [load, state.user]);
 
-  const messages = useMemo(() => data?.messages ?? [], [data?.messages]);
-
+  const preferenceUnknown = data?.autoResponsePreferenceKnown === false;
+  const messages = useMemo(() => data?.autoResponseEnabled ? [] : data?.messages ?? [], [data]);
   const handleAutoResponse = async (enabled: boolean) => {
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
     setToggleLoading(true);
     try {
       const result = await updateInstagramAutoResponse(enabled);
-      setData(current => current ? { ...current, autoResponseEnabled: result.enabled } : current);
-      setNotice(result.enabled ? 'Dotti auto-response is on.' : 'Dotti auto-response is off. Messages will still appear here.');
+      setData(current => current ? {
+        ...current,
+        autoResponseEnabled: result.enabled,
+        autoResponsePreferenceKnown: true,
+        messages: [],
+      } : current);
+      setNotice(result.enabled ? 'Dotti auto-response is on.' : 'Dotti auto-response is off.');
     } catch (error: any) {
       setNotice(error?.message ?? 'Unable to update auto-response.');
+      return;
     } finally {
       setToggleLoading(false);
+      syncInFlightRef.current = false;
     }
+    if (!enabled) void load(true);
   };
 
   const handleReply = async (message: InstagramInboxMessage) => {
@@ -162,8 +148,15 @@ export const InstagramInboxScreen: React.FC = () => {
         <View style={styles.connectionRow}>
           <View style={[styles.connectionDot, data?.connection.connected && styles.connectionDotOn]} />
           <View style={styles.connectionCopy}>
-            <Text style={styles.connectionTitle}>{data?.connection.connected ? 'Instagram connected' : 'Instagram not connected'}</Text>
-            <Text style={styles.muted}>{data?.connection.username ? `@${data.connection.username}` : data?.connection.connected ? 'Connected Instagram account' : 'Connect an Instagram account in Social Integrations.'}</Text>
+            <Text style={styles.connectionTitle}>
+              {!data ? loading ? 'Checking Instagram…' : 'Connection temporarily unavailable'
+                : data.connection.connected ? 'Instagram connected' : 'Instagram not connected'}
+            </Text>
+            <Text style={styles.muted}>
+              {data?.connection.username ? `@${data.connection.username}`
+                : data?.connection.connected ? 'Connected Instagram account'
+                : data ? 'Connect an Instagram account in Social Integrations.' : 'Refresh the inbox to check your connection.'}
+            </Text>
           </View>
           <Ionicons name={data?.connection.connected ? 'checkmark-circle' : 'alert-circle-outline'} size={22} color={data?.connection.connected ? colors.success : colors.warning} />
         </View>
@@ -172,20 +165,38 @@ export const InstagramInboxScreen: React.FC = () => {
       <DMCard title="Auto-response" subtitle="When on, Dotti replies to new Instagram DMs. When off, messages remain available for manual replies.">
         <View style={styles.toggleRow}>
           <View style={styles.toggleCopy}>
-            <Text style={styles.connectionTitle}>{data?.autoResponseEnabled ? 'Auto-response is on' : 'Auto-response is off'}</Text>
-            <Text style={styles.muted}>{data?.autoResponseEnabled ? 'New messages are answered automatically.' : 'New messages are saved without sending an automatic reply.'}</Text>
+            <Text style={styles.connectionTitle}>
+              {!data ? 'Checking auto-response…'
+                : data.autoResponsePreferenceKnown === false ? 'Auto-response paused'
+                : data.autoResponseEnabled ? 'Auto-response is on' : 'Auto-response is off'}
+            </Text>
+            {data ? <Text style={styles.muted}>
+              {data.autoResponsePreferenceKnown === false ? 'Choose automatic replies or switch to manual replies to open your inbox.'
+                : data.autoResponseEnabled ? 'New messages are answered automatically.' : 'New messages are saved without sending an automatic reply.'}
+            </Text> : null}
           </View>
-          <Switch value={Boolean(data?.autoResponseEnabled)} onValueChange={handleAutoResponse} disabled={toggleLoading} trackColor={{ false: colors.border, true: colors.accentMuted }} thumbColor={data?.autoResponseEnabled ? colors.accent : colors.subtext} />
+          <Switch value={Boolean(data?.autoResponseEnabled)} onValueChange={handleAutoResponse} disabled={!data?.connection.connected || toggleLoading || refreshing} trackColor={{ false: colors.border, true: colors.accentMuted }} thumbColor={data?.autoResponseEnabled ? colors.accent : colors.subtext} />
         </View>
+        {preferenceUnknown && data?.connection.connected ? (
+          <TouchableOpacity style={styles.modeButton} onPress={() => handleAutoResponse(false)} disabled={toggleLoading || refreshing}>
+            <Text style={styles.modeButtonText}>Use manual replies</Text>
+          </TouchableOpacity>
+        ) : null}
       </DMCard>
 
       <View style={styles.sectionHeader}>
-        <View><Text style={styles.sectionTitle}>Recent messages</Text><Text style={styles.muted}>{data?.autoResponseEnabled ? 'Auto-response is on; DMs are handled automatically and hidden here.' : 'Manual mode is on; messages from your connected account appear here.'}</Text></View>
-        <Text style={styles.count}>{messages.length}</Text>
+        <View><Text style={styles.sectionTitle}>Recent messages</Text></View>
+        {data && data.connection.connected && !data.autoResponseEnabled && !preferenceUnknown ? <Text style={styles.count}>{messages.length}</Text> : null}
       </View>
 
-      {loading ? <ActivityIndicator color={colors.accent} style={styles.loader} /> : messages.length === 0 ? (
-        <DMCard title={data?.autoResponseEnabled ? 'Messages are handled automatically' : 'No Instagram DMs yet'} subtitle={data?.autoResponseEnabled ? 'Turn off auto-response to review incoming messages and send manual replies from Dotti.' : 'Send a message to your connected Instagram account, then refresh this page.'} />
+      {loading ? <ActivityIndicator color={colors.accent} style={styles.loader} /> : !data ? (
+        <DMCard title="Message history unavailable" subtitle="Refresh the inbox to try again." />
+      ) : !data.connection.connected ? (
+        <DMCard title="Connect Instagram to see DMs" />
+      ) : preferenceUnknown ? (
+        <DMCard title="Choose a reply mode" subtitle="Select Use manual replies to read and reply to your DMs." />
+      ) : messages.length === 0 ? (
+        <DMCard title={data.autoResponseEnabled ? 'Messages are handled automatically' : 'No Instagram DMs yet'} subtitle={data.autoResponseEnabled ? 'Turn off auto-response to review incoming messages and send manual replies from Dotti.' : 'Use Refresh to check Instagram for new messages.'} />
       ) : messages.map(message => (
         <DMCard key={message.id} style={styles.messageCard}>
           <View style={styles.messageHeader}>
@@ -236,6 +247,8 @@ const styles = StyleSheet.create({
   muted: { color: colors.subtext, marginTop: 3, lineHeight: 19 },
   toggleRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   toggleCopy: { flex: 1 },
+  modeButton: { alignSelf: 'flex-start', borderColor: colors.border, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, marginTop: 12 },
+  modeButtonText: { color: colors.text, fontWeight: '700' },
   sectionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 18, marginBottom: 4 },
   sectionTitle: { color: colors.text, fontSize: 19, fontWeight: '900' },
   count: { color: colors.accentMuted, fontWeight: '900', fontSize: 18 },

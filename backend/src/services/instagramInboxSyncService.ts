@@ -84,10 +84,10 @@ const fetchConversations = async (account: InstagramSyncAccount): Promise<Instag
         // can return an empty /me edge for those records while the Page
         // conversations edge contains the Instagram inbox, so try both before
         // treating an empty response as authoritative.
-        ...(account.pageId
+        ...(account.pageId && account.pageAccessToken
           ? [{
               url: `https://graph.facebook.com/${version}/${encodeURIComponent(account.pageId)}/conversations`,
-              accessToken: account.pageAccessToken ?? account.accessToken,
+              accessToken: account.pageAccessToken,
             }]
           : []),
       ]
@@ -111,9 +111,9 @@ const fetchConversations = async (account: InstagramSyncAccount): Promise<Instag
         params: {
           fields: 'id,updated_time,participants,messages.limit(50){id,created_time,from,message}',
           limit: 50,
-          ...(!login ? { platform: 'instagram' } : {}),
-          access_token: endpoint.accessToken,
+          ...(endpoint.url.startsWith('https://graph.facebook.com/') ? { platform: 'instagram' } : {}),
         },
+        headers: { Authorization: `Bearer ${endpoint.accessToken}` },
         timeout: 10000,
       });
       const conversations = Array.isArray(response.data?.data) ? response.data.data : [];

@@ -376,6 +376,7 @@ export type InstagramInboxMessage = {
 export type InstagramInboxResponse = {
   messages: InstagramInboxMessage[];
   autoResponseEnabled: boolean;
+  autoResponsePreferenceKnown?: boolean;
   connection: { connected: boolean; username: string | null };
 };
 
@@ -386,7 +387,6 @@ export const syncInstagramInbox = async (): Promise<{
   synced: number;
   replied: number;
   conversations: number;
-  messages?: InstagramInboxMessage[];
 }> =>
   authedFetch('/api/instagram/messages/sync', { method: 'POST', cache: 'no-store' });
 

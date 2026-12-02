@@ -697,6 +697,51 @@ class SupabaseFallbackService {
     }
   }
 
+  async saveInstagramAutoResponsePreference(userId: string, enabled: boolean) {
+    await this.request('POST', 'dott_inbound_messages', {
+      params: { on_conflict: 'id' },
+      prefer: 'resolution=merge-duplicates,return=minimal',
+      timeoutMs: 5000,
+      body: [{
+        id: `instagram_auto_response_setting_${userId}`,
+        channel: 'settings',
+        sender_id: userId,
+        message_type: 'instagram_auto_response',
+        status: 'configured',
+        received_at: NOW(),
+        updated_at: NOW(),
+        payload: { enabled },
+      }],
+    });
+  }
+
+  async listInstagramInboxMessages(ownerIds: string[]) {
+    const owners = ownerIds.map(id => JSON.stringify(id)).join(',');
+    try {
+      const rows = await this.request<Record<string, unknown>[]>('GET', 'dott_inbound_messages', {
+        timeoutMs: 5000,
+        params: {
+          channel: 'eq.instagram',
+          message_type: 'eq.dm',
+          or: `(payload->>ownerId.in.(${owners}),payload->>userId.in.(${owners}),payload->>scopeId.in.(${owners}))`,
+          order: 'received_at.desc',
+          limit: 200,
+        },
+      });
+      return Array.isArray(rows) ? rows : [];
+    } catch (error) {
+      if (!this.hasDatabaseFallback()) throw error;
+      return this.databaseQuery<Record<string, unknown>>(
+        `select * from public.dott_inbound_messages
+         where channel = 'instagram' and message_type = 'dm' and (
+           payload->>'ownerId' = any($1::text[]) or payload->>'userId' = any($1::text[]) or payload->>'scopeId' = any($1::text[])
+         )
+         order by received_at desc limit 200`,
+        [ownerIds],
+      );
+    }
+  }
+
   async listCarMarketRotationAds(userId: string, since: string, timeoutMs?: number) {
     return this.request<Array<{
       received_at: string;

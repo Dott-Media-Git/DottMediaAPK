@@ -27,7 +27,7 @@ const normalizeInstagramAccount = (socialAccounts: Record<string, any> | undefin
   if (!isInstagramLogin && facebook?.accessToken && facebook?.pageId) {
     return { ...(instagram as Record<string, unknown>), accessToken: facebook.accessToken, pageId: facebook.pageId };
   }
-  if (facebook?.accessToken && facebook?.pageId) {
+  if (facebook?.accessToken && facebook?.pageId && String(instagram.pageId ?? '') === String(facebook.pageId)) {
     return {
       ...(instagram as Record<string, unknown>),
       pageId: (instagram as Record<string, unknown>).pageId ?? facebook.pageId,
@@ -116,48 +116,44 @@ const normalizeSettingKeys = (keys: string | string[] | undefined) => {
 };
 
 export async function getInstagramAutoResponseEnabledForAccount(userId: string, accountKeys?: string | string[]) {
-  if (userId === 'ouwaugr76lhdQ6IJbTuoCK9yMV93' && supabaseFallbackService.isConfigured()) {
+  return (await readInstagramAutoResponsePreference(userId, accountKeys)) === true;
+}
+
+export async function readInstagramAutoResponsePreference(userId: string, accountKeys?: string | string[]) {
+  if (!userId) return null;
+  const keys = normalizeSettingKeys(accountKeys);
+  let checkedDurableStore = true;
+  if (supabaseFallbackService.isConfigured()) {
     try {
-      const setting = await supabaseFallbackService.getInboundMessage(`instagram_auto_response_setting_${userId}`);
+      const setting = await withTimeout(
+        supabaseFallbackService.getInboundMessage(`instagram_auto_response_setting_${userId}`), 5000, undefined,
+      );
       const enabled = (setting?.payload as { enabled?: unknown } | undefined)?.enabled;
       if (typeof enabled === 'boolean') return enabled;
-    } catch (error) {
-      console.warn('[instagram-inbox] durable setting read failed', (error as Error).message);
-      return false;
+      checkedDurableStore = setting !== undefined;
+    } catch {
+      checkedDurableStore = false;
     }
   }
-  try {
-    const snap = await withTimeout(firestore.collection('assistant_settings').doc(userId).get(), 5000, null);
-    if (snap) {
-      const data = snap.data() ?? {};
-      if (typeof data.instagramAutoReplyEnabled === 'boolean') return data.instagramAutoReplyEnabled;
-    }
-  } catch (error) {
-    // Keep the background poller fail-safe: a temporary settings read failure
-    // should not prevent inbound messages from receiving the normal fallback.
-    console.warn('[instagram-inbox] auto-response setting read failed', (error as Error).message);
-  }
-  const keys = normalizeSettingKeys(accountKeys);
-  for (const key of keys) {
-    try {
-      const accountSnap = await withTimeout(firestore.collection('assistant_settings_instagram_accounts').doc(key).get(), 5000, null);
-      if (accountSnap) {
-        const accountData = accountSnap.data() ?? {};
-        if (typeof accountData.instagramAutoReplyEnabled === 'boolean') return accountData.instagramAutoReplyEnabled;
-      }
-    } catch (error) {
-      console.warn('[instagram-inbox] account auto-response setting read failed', (error as Error).message);
-    }
+  // A saved Supabase preference takes precedence. During a storage outage,
+  // pause automatic sends when the selected preference cannot be verified.
+  if (!checkedDurableStore) return null;
+  const reads = [
+    firestore.collection('assistant_settings').doc(userId).get(),
+    ...keys.map(key => firestore.collection('assistant_settings_instagram_accounts').doc(key).get()),
+  ];
+  const settings = await Promise.all(reads.map(read => withTimeout(read, 5000, null).catch(() => null)));
+  for (const setting of settings) {
+    if (!setting) return null;
+    const enabled = setting.data()?.instagramAutoReplyEnabled;
+    if (typeof enabled === 'boolean') return enabled;
   }
   return true;
 }
 
 export async function setInstagramAutoResponseEnabled(userId: string, enabled: boolean, accountKeys?: string | string[]) {
-  if (userId === 'ouwaugr76lhdQ6IJbTuoCK9yMV93' && supabaseFallbackService.isConfigured()) {
-    await supabaseFallbackService.addInboundMessage({
-      id: `instagram_auto_response_setting_${userId}`, channel: 'settings', senderId: userId,
-      messageType: 'instagram_auto_response', status: 'configured', payload: { enabled },
-    });
+  if (supabaseFallbackService.isConfigured()) {
+    await supabaseFallbackService.saveInstagramAutoResponsePreference(userId, enabled);
     return enabled;
   }
   await firestore.collection('assistant_settings').doc(userId).set(
@@ -193,48 +189,34 @@ export async function getStoredInstagramAccount(userId: string, email?: string |
   if (knownInstagram && typeof knownInstagram === 'object') {
     account = { ...(knownInstagram as Record<string, unknown>) };
   }
-  try {
-    const snap = await withTimeout(firestore.collection('users').doc(userId).get(), 5000, null);
-    if (!snap) throw new Error('Firestore account lookup timed out');
-    const firestoreAccount = normalizeInstagramAccount(snap.data()?.socialAccounts as Record<string, any> | undefined);
-    if (firestoreAccount && typeof firestoreAccount === 'object') {
-      account = mergeInstagramAccount(account, firestoreAccount as Record<string, unknown>);
+  let lookupFailed = false;
+  const readAccount = async <T>(read: Promise<T>) => {
+    try {
+      return await withTimeout(read, 5000, undefined);
+    } catch {
+      lookupFailed = true;
+      return undefined;
     }
-  } catch (error) {
-    console.warn('[instagram-inbox] Firestore account lookup failed; checking fallback store', (error as Error).message);
-  }
-  try {
-    const fallback = await withTimeout(supabaseFallbackService.getSocialAccounts(userId, { includePrivate: true }), 5000, null);
-    const fallbackAccount = normalizeInstagramAccount(fallback?.socialAccounts as Record<string, any> | undefined);
-    if (fallbackAccount && typeof fallbackAccount === 'object') {
-      account = mergeInstagramAccount(account, fallbackAccount as Record<string, unknown>);
-    }
-  } catch (error) {
-    console.warn('[instagram-inbox] fallback account lookup failed', (error as Error).message);
-  }
+  };
+  const [snapshot, fallback] = await Promise.all([
+    readAccount(firestore.collection('users').doc(userId).get()),
+    readAccount(supabaseFallbackService.getSocialAccounts(userId, { includePrivate: true })),
+  ]);
+  lookupFailed ||= snapshot === undefined || fallback === undefined;
+  account = mergeInstagramAccount(account, normalizeInstagramAccount(snapshot?.data()?.socialAccounts));
+  account = mergeInstagramAccount(account, normalizeInstagramAccount(fallback?.socialAccounts));
+
   // OAuth callbacks and older accounts can be keyed by a previous Firebase
   // UID while the signed-in user is identified by the same verified email.
   // Resolve that record without returning any credential to the client.
-  if (!account.accessToken && email) {
-    try {
-      const fallbackByIdentity = await withTimeout(supabaseFallbackService.getSocialAccountsByIdentifiers([userId], [email]), 5000, null);
-      const fallbackInstagram = normalizeInstagramAccount(fallbackByIdentity?.socialAccounts as Record<string, any> | undefined);
-      if (fallbackInstagram && typeof fallbackInstagram === 'object') {
-        account = mergeInstagramAccount(account, fallbackInstagram as Record<string, unknown>);
-      }
-    } catch (error) {
-      console.warn('[instagram-inbox] identity account lookup failed', (error as Error).message);
-    }
-    try {
-      const emailSnapshot = await withTimeout(firestore.collection('users').where('email', '==', email).limit(1).get(), 5000, null);
-      if (!emailSnapshot) throw new Error('Firestore email account lookup timed out');
-      const emailAccount = normalizeInstagramAccount(emailSnapshot.docs[0]?.data()?.socialAccounts as Record<string, any> | undefined);
-      if (emailAccount && typeof emailAccount === 'object') {
-        account = mergeInstagramAccount(account, emailAccount as Record<string, unknown>);
-      }
-    } catch (error) {
-      console.warn('[instagram-inbox] email account lookup failed', (error as Error).message);
-    }
+  if ((!account.accessToken || !account.accountId) && email) {
+    const [fallbackByIdentity, emailSnapshot] = await Promise.all([
+      readAccount(supabaseFallbackService.getSocialAccountsByIdentifiers([userId], [email])),
+      readAccount(firestore.collection('users').where('email', '==', email).limit(1).get()),
+    ]);
+    lookupFailed ||= fallbackByIdentity === undefined || emailSnapshot === undefined;
+    account = mergeInstagramAccount(account, normalizeInstagramAccount(emailSnapshot?.docs[0]?.data()?.socialAccounts));
+    account = mergeInstagramAccount(account, normalizeInstagramAccount(fallbackByIdentity?.socialAccounts));
   }
 
   // Social Integrations also supports the primary Dotti account's server-side
@@ -255,6 +237,9 @@ export async function getStoredInstagramAccount(userId: string, email?: string |
       pageId: config.channels.facebook.pageId || undefined,
     });
   }
+  if (lookupFailed && (!account.accessToken || !account.accountId)) {
+    throw new Error('The Instagram connection could not be checked. Please try again.');
+  }
   return account;
 }
 
@@ -262,6 +247,7 @@ export async function sendStoredInstagramReply(input: {
   userId: string;
   message: StoredMessage;
   text: string;
+  account: Record<string, unknown>;
 }) {
   const senderId = String(input.message.senderId ?? '').trim();
   if (!senderId) throw new Error('This Instagram message has no sender ID.');
@@ -276,7 +262,7 @@ export async function sendStoredInstagramReply(input: {
     return;
   }
 
-  const account = await getStoredInstagramAccount(input.userId);
+  const account = input.account;
   const accessToken = String(account.accessToken ?? '').trim();
   const accountId = String(account.accountId ?? input.message.accountId ?? '').trim();
   const pageId = String(account.pageId ?? input.message.pageId ?? '').trim();
