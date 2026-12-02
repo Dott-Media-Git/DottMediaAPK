@@ -346,6 +346,31 @@ export async function likeFacebookComment(commentId: string, pageToken?: string)
     throw formatAxiosError(error, 'FB comment like');
   }
 }
+export class InstagramDmDeliveryError extends Error {
+  constructor(
+    readonly httpStatus?: number,
+    readonly providerCode?: number,
+    readonly providerSubcode?: number,
+    readonly traceId?: string,
+  ) {
+    super('Instagram did not confirm the DM reply.');
+  }
+
+  static from(error: unknown) {
+    if (error instanceof InstagramDmDeliveryError) return error;
+    const response = axios.isAxiosError(error) ? error.response : undefined;
+    const provider = response?.data?.error;
+    const traceId = typeof provider?.fbtrace_id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(provider.fbtrace_id)
+      ? provider.fbtrace_id : undefined;
+    return new InstagramDmDeliveryError(
+      response?.status,
+      typeof provider?.code === 'number' ? provider.code : undefined,
+      typeof provider?.error_subcode === 'number' ? provider.error_subcode : undefined,
+      traceId,
+    );
+  }
+}
+
 export async function replyToInstagramMessage(
   userId: string,
   message: string,
@@ -358,16 +383,17 @@ export async function replyToInstagramMessage(
   const token = options?.accessToken ?? process.env.INSTAGRAM_ACCESS_TOKEN;
   if (!token) throw new Error('INSTAGRAM_ACCESS_TOKEN missing');
   try {
-    await axios.post(
+    const response = await axios.post<{ message_id?: string }>(
       url,
       {
         recipient: { id: userId },
         message: { text: message },
       },
-      { params: { access_token: token } },
+      { headers: { Authorization: `Bearer ${token}` }, timeout: 15000 },
     );
+    if (!response.data?.message_id) throw new InstagramDmDeliveryError(response.status);
   } catch (error) {
-    throw formatAxiosError(error, 'IG DM reply');
+    throw InstagramDmDeliveryError.from(error);
   }
 }
 
@@ -375,16 +401,17 @@ export async function replyToInstagramLoginMessage(userId: string, message: stri
   const token = accessToken?.trim();
   if (!token) throw new Error('Instagram Login access token missing');
   try {
-    await axios.post(
+    const response = await axios.post<{ message_id?: string }>(
       'https://graph.instagram.com/me/messages',
       {
         recipient: { id: userId },
         message: { text: message },
       },
-      { params: { access_token: token }, timeout: 15000 },
+      { headers: { Authorization: `Bearer ${token}` }, timeout: 15000 },
     );
+    if (!response.data?.message_id) throw new InstagramDmDeliveryError(response.status);
   } catch (error) {
-    throw formatAxiosError(error, 'IG Login DM reply');
+    throw InstagramDmDeliveryError.from(error);
   }
 }
 

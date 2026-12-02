@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 process.env.ALLOW_MOCK_AUTH = 'true';
-const { assembleInstagramInboxMessages } = await import('../routes/instagramInboxRoutes');
+const { assembleInstagramInboxMessages, describeInstagramReplyFailure } = await import('../routes/instagramInboxRoutes');
+const { InstagramDmDeliveryError } = await import('../services/autoReplyService');
 
 test('combines persisted Instagram DMs and keeps the latest saved reply', () => {
   const messages = assembleInstagramInboxMessages([
@@ -46,4 +47,19 @@ test('shared scopes cannot expose messages belonging to a different owner', () =
     },
   ], ['test-owner']);
   assert.deepEqual(messages.map(message => message.id), ['dm-3']);
+});
+
+test('manual reply errors distinguish a Meta window rejection from missing authorization', () => {
+  const windowRejection = describeInstagramReplyFailure(new InstagramDmDeliveryError(403, 10, 2534022, 'internal-trace'));
+  assert.equal(windowRejection.status, 422);
+  assert.match(windowRejection.message, /messaging-window/);
+  assert.doesNotMatch(windowRejection.message, /internal-trace/);
+  assert.equal(describeInstagramReplyFailure(new InstagramDmDeliveryError(400, 190)).status, 409);
+  assert.equal(describeInstagramReplyFailure(new InstagramDmDeliveryError(403, 10)).status, 403);
+});
+
+test('a missing Instagram send receipt maps to an unconfirmed reply', () => {
+  const failure = describeInstagramReplyFailure(new InstagramDmDeliveryError(200));
+  assert.equal(failure.status, 502);
+  assert.match(failure.message, /Check the conversation in Instagram/);
 });

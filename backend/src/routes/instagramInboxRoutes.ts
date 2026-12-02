@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { requireFirebaseStrict, AuthedRequest } from '../middleware/firebaseAuth';
 import { firestore } from '../db/firestore';
+import { InstagramDmDeliveryError } from '../services/autoReplyService';
 import {
   getStoredInstagramAccount,
   readInstagramAutoResponsePreference,
@@ -154,6 +155,25 @@ router.put('/instagram/auto-response', requireFirebaseStrict, async (req, res, n
   }
 });
 
+export function describeInstagramReplyFailure(error: InstagramDmDeliveryError) {
+  if (error.providerSubcode === 2534022) {
+    return {
+      status: 422,
+      message: 'Instagram rejected this reply under its messaging-window rules. You can open the conversation in Instagram to reply directly.',
+    };
+  }
+  if (error.providerCode === 190) {
+    return { status: 409, message: 'Your Instagram authorization needs attention. Reconnect Instagram and try again.' };
+  }
+  if (error.httpStatus === 403 || error.providerCode === 10 || error.providerCode === 200) {
+    return { status: 403, message: 'Instagram denied permission to send this reply. Check the account’s messaging access in Meta.' };
+  }
+  return {
+    status: 502,
+    message: 'Dotti couldn’t confirm this reply with Instagram. Check the conversation in Instagram before sending it again.',
+  };
+}
+
 router.post('/instagram/messages/reply', requireFirebaseStrict, async (req, res, next) => {
   try {
     const userId = requireUserId(req as AuthedRequest);
@@ -172,7 +192,16 @@ router.post('/instagram/messages/reply', requireFirebaseStrict, async (req, res,
     if (data.ownerId !== userId || data.platform !== 'instagram' || data.type !== 'dm') {
       return res.status(404).json({ message: 'Message not found.' });
     }
-    await sendStoredInstagramReply({ userId, message: data, text: payload.text, account: storedAccount });
+    try {
+      await sendStoredInstagramReply({ userId, message: data, text: payload.text, account: storedAccount });
+    } catch (error) {
+      if (!(error instanceof InstagramDmDeliveryError)) throw error;
+      const { status, message } = describeInstagramReplyFailure(error);
+      console.warn('[instagram-inbox] Instagram reply unconfirmed', {
+        status: error.httpStatus, code: error.providerCode, subcode: error.providerSubcode, traceId: error.traceId,
+      });
+      return res.status(status).json({ message });
+    }
     const now = new Date();
     try {
       if (stored) {
