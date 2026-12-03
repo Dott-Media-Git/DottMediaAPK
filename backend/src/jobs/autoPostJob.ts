@@ -37,4 +37,23 @@ export function scheduleAutoPostJob() {
   }, pollMinutes * 60 * 1000);
 }
 
+function scheduleCarmarketReels() {
+  let running = false;
+  async function tick() {
+    if (running) return;
+    running = true;
+    try {
+      const result = await autoPostService.runDueCarmarketReel();
+      if (result) console.info('[autopost] Car Market Place Reel run complete', result);
+    } catch (error) {
+      console.error('[autopost] Car Market Place Reel run failed', error instanceof Error ? error.message : 'Unknown error');
+    } finally {
+      running = false;
+    }
+  }
+  setInterval(() => void tick(), 60_000).unref();
+  void tick();
+}
+
 scheduleAutoPostJob();
+scheduleCarmarketReels();

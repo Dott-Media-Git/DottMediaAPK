@@ -1560,6 +1560,20 @@ export class AutoPostService {
     };
   }
 
+  async runDueCarmarketReel(now = admin.firestore.Timestamp.now()) {
+    const job = await supabaseFallbackService.getAutopostJob(carMarketAdsOwnerId) as AutoPostJob | null;
+    if (!job?.active || !job.reelsNextRun || job.reelsNextRun.toMillis() > now.toMillis()) return;
+    if (!(await this.claimDueRun(carMarketAdsOwnerId, job, 'reels_next_run', now))) return;
+    return this.executeJob(carMarketAdsOwnerId, job, {
+      platforms: ['instagram_reels'],
+      intervalHours: this.getReelsIntervalHours(carMarketAdsOwnerId, job.reelsIntervalHours),
+      nextRunField: 'reelsNextRun',
+      lastRunField: 'reelsLastRunAt',
+      resultField: 'reelsLastResult',
+      useGenericVideoFallback: false,
+    });
+  }
+
   async runDueJobs() {
     const now = admin.firestore.Timestamp.now();
     if (this.useMemory) {
@@ -2001,7 +2015,8 @@ export class AutoPostService {
         field,
         error: error instanceof Error ? error.message : String(error),
       });
-      return true;
+      // The walkaround worker shares this claim with the general scheduler.
+      return userId !== carMarketAdsOwnerId || field !== 'reels_next_run';
     }
   }
 

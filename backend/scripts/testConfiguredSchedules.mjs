@@ -20,7 +20,8 @@ compile(source);
 compile(fs.readFileSync('src/index.ts', 'utf8'));
 const ast = ts.createSourceFile('service.ts', source, ts.ScriptTarget.Latest, true);
 const cls = ast.statements.find(node => ts.isClassDeclaration(node) && node.name.text === 'AutoPostService');
-const methods = ['runDueJobsFromFallback', 'selectNextVideo'].map(name => cls.members.find(member => member.name?.getText(ast) === name).getText(ast));
+const methods = ['runDueJobsFromFallback', 'runDueCarmarketReel', 'selectNextVideo'].map(
+  name => cls.members.find(member => member.name?.getText(ast) === name).getText(ast));
 const due = { toMillis: () => 0 };
 const stored = { userId: 'simplicity', active: true, nextRun: due, reelsNextRun: due, storyNextRun: due };
 let queries = 0;
@@ -57,4 +58,24 @@ const carMarketJob = { reelsSourceMode: 'static', reelsVideoUrls: ['old video'] 
 assert.deepEqual(await h.selectNextVideo(carMarketJob, 'instagram_reels', ['shared video'], carMarketAdsOwnerId), {});
 listingVideo = { videoUrl: 'matching listing walkaround', caption: 'Listing caption' };
 assert.deepEqual(await h.selectNextVideo(carMarketJob, 'instagram_reels', ['shared video'], carMarketAdsOwnerId), listingVideo);
+const future = { toMillis: () => 2000 };
+const reelJob = { active: true, reelsNextRun: future, reelsIntervalHours: 4 };
+const now = { toMillis: () => 1000 };
+db.getAutopostJob = async id => { assert.equal(id, carMarketAdsOwnerId); return reelJob; };
+let reelClaims = 0;
+h.claimDueRun = async (id, job, field) => {
+  assert.equal(id, carMarketAdsOwnerId);
+  assert.equal(job, reelJob);
+  assert.equal(field, 'reels_next_run');
+  return ++reelClaims === 1;
+};
+h.executeJob = async (_id, _job, options) => {
+  assert.deepEqual(options.platforms, ['instagram_reels']);
+  assert.equal(options.useGenericVideoFallback, false);
+  return { posted: 1 };
+};
+assert.equal(await h.runDueCarmarketReel(now), undefined);
+assert.equal(reelClaims, 0);
+reelJob.reelsNextRun = due;
+assert.deepEqual(await Promise.all([h.runDueCarmarketReel(now), h.runDueCarmarketReel(now)]), [{ posted: 1 }, undefined]);
 console.log('Configured schedules passed: durable discovery, account failure isolation, retained feed state, static media rotation and Car Market Place walkarounds.');
