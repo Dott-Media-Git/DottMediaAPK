@@ -34,6 +34,8 @@ import type { TrendCandidate, TrendItem } from '../types/footballTrends.js';
 import { supabaseFallbackService } from './supabaseFallbackService.js';
 import { resolveFacebookPageId } from './socialAccountResolver.js';
 import { metaAdsService } from './metaAdsService.js';
+import { carMarketAdsOwnerId } from './carMarketAdsAccount.js';
+import { pickCarmarketWalkaround } from './carmarketWalkaroundService.js';
 import { consumeUsageBatch, resolveBillingScope } from './billing/billingService.js';
 import {
   buildCarmarketVehicleCaption,
@@ -4836,14 +4838,17 @@ export class AutoPostService {
       };
     }
     const credentials = await this.resolveCredentials(userId);
+    const isCarmarketReel = (platform: string) => userId === carMarketAdsOwnerId && platform === 'instagram_reels';
+    const canPublish = (platform: string) => this.hasCredentialsForPlatform(platform, credentials)
+      && (!isCarmarketReel(platform) || credentials.instagram?.username?.toLowerCase() === 'carmarketplace999');
     const missingCredentialFailures = platforms
-      .filter(platform => !this.hasCredentialsForPlatform(platform, credentials))
+      .filter(platform => !canPublish(platform))
       .map(platform => ({
         platform,
         status: 'failed' as const,
         error: `missing_${platform}_credentials`,
       }));
-    const publishPlatforms = platforms.filter(platform => this.hasCredentialsForPlatform(platform, credentials));
+    const publishPlatforms = platforms.filter(canPublish);
     if (!publishPlatforms.length) {
       const nextRunDate = new Date(Date.now() + effectiveIntervalHours * 60 * 60 * 1000);
       this.cacheJob(userId, {
@@ -5300,11 +5305,19 @@ export class AutoPostService {
         ? buildAuxWellnessProductCaption(auxWellnessCaptionSource)
         : null;
 
-    await consumeUsageBatch(resolveBillingScope(userId), [
-      { resource: 'scheduledPosts', amount: Math.max(publishPlatforms.length, 1) },
-    ]);
+    const walkaround = publishPlatforms.some(isCarmarketReel)
+      ? await this.selectNextVideo(job, 'instagram_reels', [], userId, recentVideoSet)
+      : undefined;
+    const readyPlatforms = walkaround && !walkaround.videoUrl
+      ? publishPlatforms.filter(platform => !isCarmarketReel(platform))
+      : publishPlatforms;
+    if (readyPlatforms.length) {
+      await consumeUsageBatch(resolveBillingScope(userId), [
+        { resource: 'scheduledPosts', amount: readyPlatforms.length },
+      ]);
+    }
 
-    for (const platform of publishPlatforms) {
+    for (const platform of readyPlatforms) {
       const publisher = platformPublishers[platform] ?? publishToTwitter;
       const isFeedCaptionPlatform = platform === 'facebook' || platform === 'instagram' || platform === 'threads';
       const isDottEnergyCaptionPlatform =
@@ -5355,7 +5368,7 @@ export class AutoPostService {
       const tags = platform === 'youtube' && enableYouTubeShorts ? ['shorts'] : undefined;
 
       if (supportsVideo && isVideoPlatform) {
-        const platformSelection = await this.selectNextVideo(
+        const platformSelection = isCarmarketReel(platform) && walkaround ? walkaround : await this.selectNextVideo(
           job,
           platform as VideoPlatform,
           fallbackVideoPool,
@@ -5465,7 +5478,7 @@ export class AutoPostService {
         });
       } catch (error) {
         let retryError = error as Error;
-        if (platform === 'instagram_reels') {
+        if (platform === 'instagram_reels' && !isCarmarketReel(platform)) {
           const retryCursor =
             typeof cursorUpdates.reelsVideoCursor === 'number'
               ? cursorUpdates.reelsVideoCursor
@@ -7357,6 +7370,18 @@ export class AutoPostService {
     userId?: string,
     recentVideos: Set<string> = new Set(),
   ): Promise<VideoSelection> {
+    if (platform === 'instagram_reels' && userId === carMarketAdsOwnerId) {
+      try {
+        const selected = await pickCarmarketWalkaround(recentVideos);
+        if (selected) return selected;
+        console.info('[autopost] No fresh Car Market Place walkaround available');
+      } catch (error) {
+        console.warn('[autopost] Car Market Place walkaround inventory unavailable', {
+          status: axios.isAxiosError(error) ? error.response?.status : undefined,
+        });
+      }
+      return {};
+    }
     const nicheProfile = userId ? this.getClientFallbackProfile(userId) : null;
     const isNicheReel = platform === 'instagram_reels' && Boolean(nicheProfile);
     if (isNicheReel) {

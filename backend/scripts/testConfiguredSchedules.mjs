@@ -25,7 +25,11 @@ const due = { toMillis: () => 0 };
 const stored = { userId: 'simplicity', active: true, nextRun: due, reelsNextRun: due, storyNextRun: due };
 let queries = 0;
 const db = { getDueAutopostJobs: async field => { queries++; return field === 'trend_next_run' ? [] : [stored]; } };
-const Harness = new Function('supabaseFallbackService', 'selectConfiguredMedia', compile('class Harness {' + methods.join('\n') + '}') + '; return Harness;')(db, selectConfiguredMedia);
+const carMarketAdsOwnerId = 'carmarketplace';
+let listingVideo;
+const Harness = new Function('supabaseFallbackService', 'selectConfiguredMedia', 'carMarketAdsOwnerId', 'pickCarmarketWalkaround',
+  compile('class Harness {' + methods.join('\n') + '}') + '; return Harness;')(
+  db, selectConfiguredMedia, carMarketAdsOwnerId, async () => listingVideo);
 const h = new Harness();
 h.memoryStore = new Map([['pinned', { active: true, nextRun: due }]]);
 h.seedPinnedClientRuntimeJobs = () => {};
@@ -49,4 +53,8 @@ assert.equal(preserved, 2);
 assert.equal(result.results.find(row => row.userId === 'simplicity').posted, 1);
 h.getClientFallbackProfile = () => null;
 assert.deepEqual(await h.selectNextVideo({ reelsSourceMode: 'static', reelsVideoUrls: ['a', 'b'], reelsVideoCursor: 1 }, 'instagram_reels', [], 'simplicity', new Set(['a', 'b'])), { videoUrl: 'b', nextCursor: 0 });
-console.log('Configured schedules passed: durable discovery, account failure isolation, retained feed state, static media rotation.');
+const carMarketJob = { reelsSourceMode: 'static', reelsVideoUrls: ['old video'] };
+assert.deepEqual(await h.selectNextVideo(carMarketJob, 'instagram_reels', ['shared video'], carMarketAdsOwnerId), {});
+listingVideo = { videoUrl: 'matching listing walkaround', caption: 'Listing caption' };
+assert.deepEqual(await h.selectNextVideo(carMarketJob, 'instagram_reels', ['shared video'], carMarketAdsOwnerId), listingVideo);
+console.log('Configured schedules passed: durable discovery, account failure isolation, retained feed state, static media rotation and Car Market Place walkarounds.');
