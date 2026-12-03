@@ -35,7 +35,7 @@ import { supabaseFallbackService } from './supabaseFallbackService.js';
 import { resolveFacebookPageId } from './socialAccountResolver.js';
 import { metaAdsService } from './metaAdsService.js';
 import { carMarketAdsOwnerId } from './carMarketAdsAccount.js';
-import { pickCarmarketWalkaround } from './carmarketWalkaroundService.js';
+import { pickCarmarketWalkaround, prepareCarmarketWalkaround } from './carmarketWalkaroundService.js';
 import { consumeUsageBatch, resolveBillingScope } from './billing/billingService.js';
 import {
   buildCarmarketVehicleCaption,
@@ -5458,11 +5458,14 @@ export class AutoPostService {
             : clientPhotoProfile?.key === 'staysphere' && platform === 'facebook'
               ? imageUrls.slice(0, 1)
               : imageUrls;
+        const publishVideoUrl = isCarmarketReel(platform) && videoUrl
+          ? await prepareCarmarketWalkaround(videoUrl)
+          : videoUrl;
         const response = await (publisher as any)({
           caption,
           imageUrls: publishImageUrls,
           ...(carmarketVehicleCaption && !isStoryRun ? { maxImages: 10, preserveCaption: true } : {}),
-          videoUrl,
+          videoUrl: publishVideoUrl,
           videoTitle,
           privacyStatus,
           tags,
@@ -6167,7 +6170,9 @@ export class AutoPostService {
           contentKeys.push(...this.extractContentKeys(url));
         }
         const videoUrl = String(data.videoUrl || '').trim();
-        if (videoUrl) videoUrls.push(videoUrl);
+        const failedCarmarketReel = userId === carMarketAdsOwnerId
+          && platform === 'instagram_reels' && data.status === 'failed';
+        if (videoUrl && !failedCarmarketReel) videoUrls.push(videoUrl);
       }
 
       return {

@@ -1,10 +1,20 @@
 import axios, { type AxiosInstance } from 'axios';
+import { execFile } from 'node:child_process';
+import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { saveGeneratedVideoFile } from './generatedMediaService.js';
 
 const marketplaceOrigin = 'https://app.dott-media.org';
 const uploadOrigin = 'https://uj4wagwdeb4myeuj.public.blob.vercel-storage.com';
 const marketplaceHttp = axios.create({ timeout: 8_000, maxRedirects: 0, maxContentLength: 2_000_000 });
 const listingIdPattern = /^[a-z0-9_-]{1,90}$/i;
 const detailBatchSize = 8;
+const maxUploadBytes = 50 * 1024 * 1024;
+const runFfmpeg = promisify(execFile);
+const require = createRequire(import.meta.url);
 
 type PublicListing = { id: string; year: number; make: string; model: string; price?: number; currency?: string };
 type ListingsPage = { cars: PublicListing[]; cursor?: string | null };
@@ -54,7 +64,7 @@ function buildCaption(listing: PublicListing, detail: Record<string, unknown>, l
 
 export async function pickCarmarketWalkaround(
   recentVideos: ReadonlySet<string>,
-  http: Pick<AxiosInstance, 'get' | 'head'> = marketplaceHttp,
+  http: Pick<AxiosInstance, 'get'> = marketplaceHttp,
 ): Promise<Walkaround | undefined> {
   const signal = AbortSignal.timeout(40_000);
   const seenListings = new Set<string>();
@@ -72,12 +82,18 @@ export async function pickCarmarketWalkaround(
       const video = new URL(detail.videoUrl);
       const expectedPath = '/vehicles/' + listing.id + '/walkaround';
       if (video.origin !== uploadOrigin || video.username || video.password || video.search || video.hash
-        || ![expectedPath + '.mp4', expectedPath + '.mov'].includes(video.pathname)
+        || !['.mp4', '.mov', '.webm'].some(extension => video.pathname === expectedPath + extension)
         || recentVideos.has(video.href)) return;
 
-      const { headers } = await http.head(video.href, { signal });
+      // Check an actual range read. The CDN can retain a successful HEAD after an upload is removed.
+      const { headers, status } = await http.get(video.href, {
+        signal,
+        responseType: 'arraybuffer',
+        headers: { Range: 'bytes=0-1023', 'Cache-Control': 'no-cache' },
+        maxContentLength: 1_024,
+      });
       const contentType = String(headers['content-type'] ?? '').split(';')[0].toLowerCase().trim();
-      if (!['video/mp4', 'video/quicktime'].includes(contentType)) return;
+      if (status !== 206 || !['video/mp4', 'video/quicktime', 'video/webm'].includes(contentType)) return;
       return { videoUrl: video.href, caption: buildCaption(listing, detail, listingUrl) };
     } catch {
       // If a listing or its upload is unavailable, keep checking the other listings.
@@ -106,4 +122,43 @@ export async function pickCarmarketWalkaround(
     if (!cursor || seenCursors.has(cursor)) return;
     seenCursors.add(cursor);
   } while (!signal.aborted);
+}
+
+export async function prepareCarmarketWalkaround(
+  videoUrl: string,
+  http: Pick<AxiosInstance, 'get'> = marketplaceHttp,
+): Promise<string> {
+  const video = new URL(videoUrl);
+  if (video.origin !== uploadOrigin || video.username || video.password || video.search || video.hash
+    || !/^\/vehicles\/[a-z0-9_-]{1,90}\/walkaround\.(mp4|mov|webm)$/i.test(video.pathname)) {
+    throw new Error('Car Market Place video URL is not a listing upload.');
+  }
+  const ffmpeg: string | null = process.env.FFMPEG_PATH?.trim() || require('ffmpeg-static');
+  if (!ffmpeg) throw new Error('Car Market Place video preparation is unavailable.');
+
+  const directory = await mkdtemp(join(tmpdir(), 'carmarket-reel-'));
+  const input = join(directory, 'original-video');
+  const output = join(directory, 'instagram-reel.mp4');
+  try {
+    const { data } = await http.get<ArrayBuffer>(video.href, {
+      responseType: 'arraybuffer',
+      timeout: 30_000,
+      maxContentLength: maxUploadBytes,
+    });
+    await writeFile(input, Buffer.from(data));
+    await runFfmpeg(ffmpeg, [
+      '-nostdin', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'file,pipe',
+      '-filter_threads', '1', '-threads', '1', '-i', input,
+      '-map', '0:v:0', '-map', '0:a:0?', '-vf', "scale=w='trunc(min(1080,iw)/2)*2':h=-2,setsar=1,fps=30",
+      '-c:v', 'libx264', '-threads', '1', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-b:a', '128k',
+      '-movflags', '+faststart', '-use_editlist', '0', output,
+    ], { timeout: 180_000, windowsHide: true });
+    return await saveGeneratedVideoFile(output);
+  } catch (error) {
+    throw new Error('Could not prepare this Car Market Place walkaround for Instagram.', { cause: error });
+  } finally {
+    await Promise.allSettled([unlink(input), unlink(output)]);
+    await rmdir(directory).catch(() => undefined);
+  }
 }
