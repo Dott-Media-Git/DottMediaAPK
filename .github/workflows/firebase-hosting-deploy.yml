@@ -8,6 +8,7 @@ on:
     paths:
       - "src/**"
       - "assets/**"
+      - "public/**"
       - "scripts/**"
       - "package.json"
       - "package-lock.json"

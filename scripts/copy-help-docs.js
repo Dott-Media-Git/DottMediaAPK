@@ -57,5 +57,5 @@ const splash = `<style>
 </style>
 <div id="root"><main class="dotti-startup" role="status" aria-live="polite"><div class="dotti-startup-card"><div class="dotti-startup-icons" aria-hidden="true"><div class="dotti-startup-icon dotti-startup-instagram dotti-instagram-only">◎</div><div class="dotti-startup-dots"><span></span><span></span><span></span></div><div class="dotti-startup-icon dotti-startup-brand">D</div></div><h1 class="dotti-generic-only">Loading Dotti</h1><h1 class="dotti-instagram-only">Connecting Instagram to Dotti</h1><p>Getting everything ready. This may take a moment.</p><small>Please keep this page open.</small></div></main></div>
 <script>if(new URLSearchParams(location.search).get('connected')==='instagram')document.documentElement.classList.add('instagram-return');</script>`;
-fs.writeFileSync(indexFile, html.replace(marker, splash));
+fs.writeFileSync(indexFile, html.replace(/<title>[^<]*<\/title>/, '<title>Dotti</title>').replace(marker, splash));
 console.log('Added Dotti web loading screen.');
