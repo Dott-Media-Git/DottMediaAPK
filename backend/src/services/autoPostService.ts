@@ -35,6 +35,7 @@ import { supabaseFallbackService } from './supabaseFallbackService.js';
 import { resolveFacebookPageId } from './socialAccountResolver.js';
 import { metaAdsService } from './metaAdsService.js';
 import { carMarketAdsOwnerId } from './carMarketAdsAccount.js';
+import { hasTwitterCredentials, twitterOAuthConfig } from './twitterOAuthService.js';
 import { pickCarmarketWalkaround, prepareCarmarketWalkaround } from './carmarketWalkaroundService.js';
 import { consumeUsageBatch, resolveBillingScope } from './billing/billingService.js';
 import {
@@ -434,7 +435,8 @@ export class AutoPostService {
       // gallery Auto-post destination list.
       if (firestoreAccounts) {
         const linkedin = accounts.linkedin ?? firestoreAccounts.linkedin;
-        accounts = { ...accounts, ...firestoreAccounts, linkedin };
+        const twitter = accounts.twitter?.oauthVersion === '2.0' ? accounts.twitter : firestoreAccounts.twitter ?? accounts.twitter;
+        accounts = { ...accounts, ...firestoreAccounts, linkedin, twitter };
       }
     } catch {
       // A Firestore quota or network issue should not hide accounts already
@@ -478,7 +480,7 @@ export class AutoPostService {
     if (platform === 'facebook') return present(account.pageId);
     if (platform === 'instagram' || platform === 'threads') return present(account.accountId);
     if (platform === 'linkedin') return present(account.urn);
-    if (platform === 'twitter') return present(account.accessSecret);
+    if (platform === 'twitter') return hasTwitterCredentials(account);
     return true;
   }
 
@@ -5813,6 +5815,7 @@ export class AutoPostService {
       userData = userDoc.data() as { email?: string | null; socialAccounts?: SocialAccounts } | undefined;
       if (userData?.socialAccounts) {
         const { linkedin: _linkedin, ...otherAccounts } = userData.socialAccounts;
+        if (twitterOAuthConfig()) delete otherAccounts.twitter;
         if (Object.keys(otherAccounts).length) {
           void supabaseFallbackService.upsertSocialAccounts(userId, {
             email: userData.email ?? null,
@@ -5830,6 +5833,8 @@ export class AutoPostService {
     if (!userData?.socialAccounts && fallback) userData = fallback;
     const linkedin = fallback?.socialAccounts?.linkedin;
     if (linkedin) userData = { ...userData, socialAccounts: { ...userData?.socialAccounts, linkedin } };
+    const twitter = fallback?.socialAccounts?.twitter;
+    if (twitter?.oauthVersion === '2.0') userData = { ...userData, socialAccounts: { ...userData?.socialAccounts, twitter } };
     const allowDefaults = !this.isNicheClientAccount(userId) && canUsePrimarySocialDefaults(userData, userId);
     const defaults = this.defaultSocialAccounts(allowDefaults);
     const userAccounts = (userData?.socialAccounts as SocialAccounts | undefined) ?? {};

@@ -1218,7 +1218,7 @@ class SupabaseFallbackService {
     });
   }
 
-  async upsertSocialAccount(userId: string, platform: string, account: Record<string, unknown>, email?: string) {
+  async upsertSocialAccount(userId: string, platform: string, account: Record<string, unknown>, email?: string, expectedAccessToken?: string) {
     if (!this.isConfigured() || !userId) throw new Error('Supabase social storage is unavailable');
     const table = 'dott_social_accounts';
     const filter = { user_id: `eq.${userId}` };
@@ -1228,6 +1228,8 @@ class SupabaseFallbackService {
         accounts: Record<string, unknown> | null;
         updated_at: string | null;
       }>(table, { ...filter, select: 'email,accounts,updated_at' }, 6000);
+      const stored = existing?.accounts?.[platform] as { accessToken?: string } | undefined;
+      if (expectedAccessToken && stored?.accessToken !== expectedAccessToken) return false;
       const previousUpdate = Date.parse(existing?.updated_at ?? '');
       const values = {
         email: existing?.email ?? email ?? null,
@@ -1245,7 +1247,7 @@ class SupabaseFallbackService {
             prefer: 'resolution=ignore-duplicates,return=representation',
             body: [{ user_id: userId, ...values }], timeoutMs: 6000,
           });
-      if (saved.some(row => row.user_id === userId)) return;
+      if (saved.some(row => row.user_id === userId)) return true;
     }
     throw new Error('Social account changed while saving the connection');
   }

@@ -113,15 +113,7 @@ export interface SocialAccounts {
     accessTokenExpiresAt?: number | null;
     refreshTokenExpiresAt?: number | null;
   };
-  twitter?: {
-    accessToken: string;
-    accessSecret: string;
-    // Optional per-user X app credentials. When provided, they override the server-wide TWITTER_API_KEY/SECRET.
-    appKey?: string;
-    appSecret?: string;
-    consumerKey?: string;
-    consumerSecret?: string;
-  };
+  twitter?: import('../../services/twitterOAuthService').TwitterAccount;
   tiktok?: {
     accessToken: string;
     openId?: string;

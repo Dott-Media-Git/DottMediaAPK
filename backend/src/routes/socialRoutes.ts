@@ -21,6 +21,7 @@ import { canUsePrimarySocialDefaults } from '../utils/socialAccess';
 import { createSignedState, verifySignedState } from '../utils/oauthState';
 import { threadsScopesForUser } from '../utils/threadsScopes';
 import { socialAccountLabels } from '../utils/socialAccountLabels';
+import { hasTwitterCredentials } from '../services/twitterOAuthService';
 
 const CRON_SECRET = process.env.CRON_SECRET;
 const META_GRAPH_VERSION = process.env.META_GRAPH_VERSION ?? 'v23.0';
@@ -1354,7 +1355,7 @@ router.get('/social/status', requireFirebase, async (req, res, next) => {
       linkedin:
         Boolean(accounts.linkedin?.accessToken && accounts.linkedin?.urn) ||
         (allowDefaults && Boolean(config.linkedin.accessToken && config.linkedin.organizationId)),
-      twitter: Boolean(accounts.twitter?.accessToken && accounts.twitter?.accessSecret),
+      twitter: hasTwitterCredentials(accounts.twitter),
       whatsapp:
         Boolean(accounts.whatsapp?.accessToken && accounts.whatsapp?.phoneNumberId) ||
         (allowDefaults && Boolean(config.whatsapp.token && config.whatsapp.phoneNumberId)),

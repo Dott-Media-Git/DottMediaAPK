@@ -19,10 +19,10 @@ const base64UrlDecode = (value: string) => {
   return Buffer.from(normalized + padding, 'base64').toString('utf8');
 };
 
-const sign = (payload: string) =>
-  createHmac('sha256', config.widget.sharedSecret).update(payload).digest('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+const sign = (payload: string, secret: string) =>
+  createHmac('sha256', secret).update(payload).digest('base64url');
 
-export const createSignedState = (userId: string, extra: Record<string, unknown> = {}) => {
+export const createSignedState = (userId: string, extra: Record<string, unknown> = {}, secret = config.widget.sharedSecret) => {
   const payload: StatePayload = {
     ...extra,
     userId,
@@ -30,15 +30,15 @@ export const createSignedState = (userId: string, extra: Record<string, unknown>
     ts: Date.now(),
   };
   const encoded = base64UrlEncode(JSON.stringify(payload));
-  const signature = sign(encoded);
+  const signature = sign(encoded, secret);
   return `${encoded}.${signature}`;
 };
 
-export const verifySignedState = (state: string): StatePayload | null => {
+export const verifySignedState = (state: string, secret = config.widget.sharedSecret): StatePayload | null => {
   if (!state || !state.includes('.')) return null;
   const [encoded, signature] = state.split('.');
   if (!encoded || !signature) return null;
-  const expected = sign(encoded);
+  const expected = sign(encoded, secret);
   if (expected !== signature) return null;
   try {
     const payload = JSON.parse(base64UrlDecode(encoded)) as StatePayload;

@@ -1,11 +1,14 @@
-import { Router, Request } from 'express';
+import { Router, Request, Response } from 'express';
 import admin from 'firebase-admin';
 import createHttpError from 'http-errors';
 import { TwitterApi } from 'twitter-api-v2';
 import { requireFirebase, requireFirebaseForm, AuthedRequest } from '../middleware/firebaseAuth';
 import { firestore } from '../db/firestore';
-import { consumeUsage, resolveBillingScope } from '../services/billing/billingService';
+import { consumeUsage, isFirestoreResourceExhausted, resolveBillingScope } from '../services/billing/billingService';
+import { supabaseFallbackService } from '../services/supabaseFallbackService';
 import { oauthSuccessRedirect, sanitizeOAuthReturnUrl } from '../utils/oauthRedirect';
+import { meterConnectionUsage } from '../utils/connectionUsage';
+import { createTwitterOAuthUrl, twitterCodeVerifier, twitterOAuthConfig, twitterOAuthScopes, verifyTwitterOAuthState } from '../services/twitterOAuthService';
 
 const router = Router();
 
@@ -26,12 +29,14 @@ const getBaseUrl = (req: Request) => {
 
 const computeRedirectUri = (req: Request) => `${getBaseUrl(req)}${CALLBACK_PATH}`;
 const computeConnectUrl = (req: Request) => `${getBaseUrl(req)}/integrations/twitter/connect`;
+const redirectUri = (req: Request) => process.env.TWITTER_REDIRECT_URI?.trim() || process.env.X_REDIRECT_URI?.trim() || computeRedirectUri(req);
+const missingConfig = 'X connection is not configured for Dotti. Please contact support.';
 
 const getAppConfig = () => {
   const appKey = process.env.TWITTER_API_KEY ?? process.env.TWITTER_CONSUMER_KEY ?? '';
   const appSecret = process.env.TWITTER_API_SECRET ?? process.env.TWITTER_CONSUMER_SECRET ?? '';
   if (!appKey || !appSecret) {
-    throw createHttpError(400, 'Missing TWITTER_API_KEY or TWITTER_API_SECRET');
+    throw createHttpError(503, missingConfig);
   }
   return { appKey, appSecret };
 };
@@ -42,7 +47,12 @@ const getClient = () => {
 };
 
 const buildOAuthUrl = async (req: Request, userId: string, orgId?: string | null, email?: string | null, returnUrl?: unknown) => {
-  const callbackUrl = process.env.TWITTER_REDIRECT_URI ?? process.env.X_REDIRECT_URI ?? computeRedirectUri(req);
+  const callbackUrl = redirectUri(req);
+  const oauth = twitterOAuthConfig();
+  if (oauth) {
+    if (!supabaseFallbackService.isConfigured()) throw createHttpError(503, 'Dotti cannot save X connections right now.');
+    return createTwitterOAuthUrl(oauth, userId, callbackUrl, orgId, returnUrl);
+  }
   const result = await getClient().generateAuthLink(callbackUrl, { linkMode: 'authorize' });
   await firestore.collection(REQUEST_COLLECTION).doc(result.oauth_token).set({
     userId,
@@ -63,6 +73,7 @@ router.get('/integrations/twitter/config', requireFirebase, async (req, res, nex
     res.json({
       appKeyConfigured: Boolean(process.env.TWITTER_API_KEY ?? process.env.TWITTER_CONSUMER_KEY),
       appSecretConfigured: Boolean(process.env.TWITTER_API_SECRET ?? process.env.TWITTER_CONSUMER_SECRET),
+      oauth2Configured: Boolean(twitterOAuthConfig()),
       redirectUri: configuredRedirectUri || computeRedirectUri(req),
       computedRedirectUri: computeRedirectUri(req),
       configuredRedirectUri: configuredRedirectUri || null,
@@ -92,6 +103,10 @@ router.post('/integrations/twitter/start', requireFirebaseForm, async (req, res,
     const orgId = typeof req.body?.orgId === 'string' ? req.body.orgId : null;
     res.redirect(303, await buildOAuthUrl(req, authUser.uid, orgId, authUser.email, req.body?.returnUrl));
   } catch (error) {
+    if (createHttpError.isHttpError(error) && error.status === 503) {
+      res.status(503).send(renderCallbackHtml('X connection unavailable', error.message));
+      return;
+    }
     next(error);
   }
 });
@@ -107,7 +122,57 @@ router.get('/integrations/twitter/connect-url', requireFirebase, async (req, res
   }
 });
 
+const finishOAuth2 = async (req: Request, res: Response) => {
+  const client = twitterOAuthConfig();
+  const callbackUrl = redirectUri(req);
+  const rawState = typeof req.query.state === 'string' ? req.query.state : '';
+  const code = typeof req.query.code === 'string' ? req.query.code : '';
+  const state = client && verifyTwitterOAuthState(rawState, client.clientSecret, callbackUrl);
+  const fail = (status: number, text: string) => res.status(status).send(renderCallbackHtml('X connection failed', text));
+  if (!client) return fail(503, missingConfig);
+  if (!state) return fail(400, 'The secure X connection expired or was invalid. Return to Dotti and try again.');
+  if (!code || req.query.error) return fail(400, 'X authorization was not completed. Return to Dotti and try again.');
+
+  let login: Awaited<ReturnType<TwitterApi['loginWithOAuth2']>>;
+  let profile: Awaited<ReturnType<TwitterApi['v2']['me']>>;
+  try {
+    login = await new TwitterApi(client).loginWithOAuth2({ code,
+      redirectUri: callbackUrl, codeVerifier: twitterCodeVerifier(rawState, client.clientSecret) });
+    if (!login.refreshToken || !twitterOAuthScopes.every(scope => login.scope.includes(scope))) {
+      return fail(403, 'Grant the requested X posting and offline access permissions, then try again.');
+    }
+    profile = await login.client.v2.me();
+    if (!profile.data?.id || !profile.data?.username) return fail(502, 'Dotti could not identify the X account. Try connecting again.');
+  } catch (error) {
+    console.warn('[twitter] OAuth 2.0 authorization or profile request failed', { status: (error as { code?: number })?.code });
+    return fail(502, 'X could not finish authorization. Try connecting again.');
+  }
+
+  try {
+    const existing = await supabaseFallbackService.getSocialAccounts(state.userId);
+    if (!existing?.socialAccounts?.twitter) {
+      const orgId = typeof state.orgId === 'string' ? state.orgId : undefined;
+      await meterConnectionUsage(
+        () => consumeUsage(resolveBillingScope(state.userId, orgId, existing?.email ?? undefined), 'connectedSocials', 1),
+        isFirestoreResourceExhausted, supabaseFallbackService.isConfigured(),
+      );
+    }
+    await supabaseFallbackService.upsertSocialAccount(state.userId, 'twitter', {
+      oauthVersion: '2.0', ownerId: state.userId, accessToken: login.accessToken, refreshToken: login.refreshToken,
+      accessTokenExpiresAt: Date.now() + login.expiresIn * 1000, scope: login.scope,
+      username: profile.data.username, userId: profile.data.id, connectedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    if ((error as { status?: number })?.status === 402) return fail(402, 'Your plan has reached its connected account limit.');
+    console.warn('[twitter] OAuth 2.0 connection could not be saved');
+    return fail(503, 'X authorized Dotti, but Dotti could not save the connection. Try again shortly.');
+  }
+  res.redirect(303, oauthSuccessRedirect('twitter', typeof state.returnUrl === 'string' ? state.returnUrl : undefined));
+};
+
 router.get('/integrations/twitter/callback', async (req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  if (req.query.state || req.query.code || req.query.error) return finishOAuth2(req, res);
   const oauthToken = typeof req.query.oauth_token === 'string' ? req.query.oauth_token : '';
   const oauthVerifier = typeof req.query.oauth_verifier === 'string' ? req.query.oauth_verifier : '';
   if (!oauthToken || !oauthVerifier) {
@@ -164,7 +229,7 @@ router.get('/integrations/twitter/callback', async (req, res) => {
     );
     await requestRef.delete();
   } catch (error) {
-    console.error('[twitter] OAuth callback failed', error);
+    console.warn('[twitter] legacy OAuth callback failed', { firestoreQuota: isFirestoreResourceExhausted(error) });
     res.status(400).send(renderCallbackHtml('X connection failed', 'Unable to finish X authorization.'));
     return;
   }

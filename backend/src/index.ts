@@ -129,8 +129,8 @@ app.use(express.json({ limit: '1mb', verify: (req, _res, buffer) => {
 } }));
 app.use(express.urlencoded({ extended: false, limit: '64kb' }));
 app.use('/flutterwave/webhook', flutterwaveRoutes);
-morgan.token<Request>('request-url', req => /^\/integrations\/linkedin\/callback\/?$/i.test((req.url ?? '').split('?')[0])
-  ? '/integrations/linkedin/callback'
+morgan.token<Request>('request-url', req => /^\/integrations\/(?:linkedin|twitter)\/callback\/?$/i.test(req.path)
+  ? req.path
   : req.originalUrl ?? req.url);
 app.use(
   morgan(':remote-addr :method :request-url :status :res[content-length] - :response-time ms :req[x-request-id]'),

@@ -1,5 +1,6 @@
 ﻿import axios from 'axios';
-import { TwitterApi } from 'twitter-api-v2';
+import { TwitterApi, type EUploadMimeType } from 'twitter-api-v2';
+import { twitterUserToken, type TwitterAccount } from '../../../services/twitterOAuthService';
 
 type PublishInput = {
   caption: string;
@@ -7,14 +8,7 @@ type PublishInput = {
   videoUrl?: string;
   quoteTweetId?: string;
   credentials?: {
-    twitter?: {
-      accessToken?: string;
-      accessSecret?: string;
-      appKey?: string;
-      appSecret?: string;
-      consumerKey?: string;
-      consumerSecret?: string;
-    };
+    twitter?: TwitterAccount;
   };
 };
 
@@ -42,20 +36,17 @@ const parseDataImageUrl = (value: string): { buffer: Buffer; mimeType: string } 
   }
 };
 
-export async function publishToTwitter(input: PublishInput): Promise<{ remoteId?: string }> {
-  const { caption, imageUrls = [], videoUrl, quoteTweetId, credentials } = input;
-  console.info('[twitter] posting', caption?.slice(0, 40));
-
-  const accessToken = credentials?.twitter?.accessToken;
-  const accessSecret = credentials?.twitter?.accessSecret;
+function legacyTwitterClient(account?: TwitterAccount) {
+  const accessToken = account?.accessToken;
+  const accessSecret = account?.accessSecret;
   const appKey =
-    credentials?.twitter?.appKey ??
-    credentials?.twitter?.consumerKey ??
+    account?.appKey ??
+    account?.consumerKey ??
     process.env.TWITTER_API_KEY ??
     process.env.TWITTER_CONSUMER_KEY;
   const appSecret =
-    credentials?.twitter?.appSecret ??
-    credentials?.twitter?.consumerSecret ??
+    account?.appSecret ??
+    account?.consumerSecret ??
     process.env.TWITTER_API_SECRET ??
     process.env.TWITTER_CONSUMER_SECRET;
 
@@ -66,14 +57,25 @@ export async function publishToTwitter(input: PublishInput): Promise<{ remoteId?
     throw new Error('Missing user Twitter credentials (accessToken / accessSecret)');
   }
 
-  const client = new TwitterApi({
+  return new TwitterApi({
     appKey,
     appSecret,
     accessToken,
     accessSecret,
   });
 
+}
+
+export async function publishToTwitter(input: PublishInput): Promise<{ remoteId?: string }> {
+  const { caption, imageUrls = [], videoUrl, quoteTweetId, credentials } = input;
+  const account = credentials?.twitter;
+  const oauth2 = account?.oauthVersion === '2.0';
+  const client = oauth2 ? new TwitterApi(await twitterUserToken(account)) : legacyTwitterClient(account);
   const rw = client.readWrite;
+  const uploadMedia = (buffer: Buffer, mimeType: string, isVideo: boolean) => oauth2
+    ? rw.v2.uploadMedia(buffer, { media_type: mimeType as EUploadMimeType,
+        media_category: isVideo ? 'tweet_video' : mimeType === 'image/gif' ? 'tweet_gif' : 'tweet_image' })
+    : rw.v1.uploadMedia(buffer, { mimeType, target: 'tweet' });
 
   try {
     const mediaIds: string[] = [];
@@ -83,15 +85,10 @@ export async function publishToTwitter(input: PublishInput): Promise<{ remoteId?
         const res = await axios.get(videoUrl, { responseType: 'arraybuffer', timeout: 120000 });
         const buffer = Buffer.from(res.data);
         const contentType = inferVideoMimeType(videoUrl, res.headers['content-type']);
-        // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-        // @ts-ignore
-        const mediaId = await rw.v1.uploadMedia(buffer, {
-          mimeType: contentType,
-          type: contentType,
-          target: 'tweet',
-        });
+        const mediaId = await uploadMedia(buffer, contentType, true);
         mediaIds.push(String(mediaId));
       } catch (err) {
+        if (oauth2) throw err;
         console.warn('[twitter] video upload failed for', videoUrl, err instanceof Error ? err.message : err);
         mediaUploadBlocked = true;
       }
@@ -110,13 +107,10 @@ export async function publishToTwitter(input: PublishInput): Promise<{ remoteId?
             contentType = res.headers['content-type'] ?? undefined;
           }
           const imageType = contentType || 'image/png';
-          // uploadMedia accepts Buffer and optional mimeType
-          // returns media id string
-          // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-          // @ts-ignore
-          const mediaId = await rw.v1.uploadMedia(buffer, { mimeType: imageType, type: imageType });
+          const mediaId = await uploadMedia(buffer, imageType, false);
           mediaIds.push(String(mediaId));
         } catch (err) {
+          if (oauth2) throw err;
           console.warn('[twitter] media upload failed for', url, err instanceof Error ? err.message : err);
           mediaUploadBlocked = true;
           break;
@@ -140,7 +134,7 @@ export async function publishToTwitter(input: PublishInput): Promise<{ remoteId?
       const errAny = publishError as any;
       const mediaAttached = Boolean(payload.media?.media_ids?.length);
       const forbidden = Number(errAny?.code ?? errAny?.status) === 403;
-      if (mediaAttached && forbidden) {
+      if (!oauth2 && mediaAttached && forbidden) {
         console.warn('[twitter] media tweet forbidden; retrying text-only');
         // eslint-disable-next-line @typescript-eslint/ban-ts-comment
         // @ts-ignore
@@ -152,6 +146,12 @@ export async function publishToTwitter(input: PublishInput): Promise<{ remoteId?
       throw publishError;
     }
   } catch (error) {
+    if (oauth2) {
+      const providerError = error as { code?: number; response?: { status?: number } };
+      const status = providerError?.response?.status ?? providerError?.code;
+      console.warn('[twitter] OAuth 2.0 publishing failed', { status });
+      throw new Error(typeof status === 'number' ? `X rejected the publish request (HTTP ${status}).` : 'Dotti could not publish to X.');
+    }
     const errAny = error as any;
     console.error('[twitter] publish error', {
       message: error instanceof Error ? error.message : String(error),
