@@ -3,6 +3,7 @@ import { firestore } from '../db/firestore.js';
 import { autoPostService } from './autoPostService.js';
 import { sendOperationalAlertEmail } from './emailService.js';
 import { supabaseFallbackService } from './supabaseFallbackService.js';
+import { carMarketAdsOwnerId } from './carMarketAdsAccount.js';
 
 type ChannelName = 'feed' | 'stories' | 'reels' | 'news';
 
@@ -68,7 +69,7 @@ const pinnedAccounts: MonitoredAccount[] = [
   },
   {
     label: 'CarmarketPlace',
-    userId: 'acmVetCcOiTHeGk5D7eDYieamDF3',
+    userId: carMarketAdsOwnerId,
     channels: [
       { name: 'feed', intervalField: 'intervalHours', nextRunField: 'nextRun', lastRunField: 'lastRunAt', resultField: 'lastResult', fallbackIntervalHours: 3 },
       { name: 'stories', intervalField: 'storyIntervalHours', nextRunField: 'storyNextRun', lastRunField: 'storyLastRunAt', resultField: 'storyLastResult', fallbackIntervalHours: 3 },
@@ -299,7 +300,7 @@ const discoverAccounts = async () => {
   }
   try {
     for (const row of await discoverSupabaseJobs()) {
-      if (!discoveredJobs.has(row.userId)) {
+      if (!discoveredJobs.has(row.userId) || row.userId === carMarketAdsOwnerId) {
         discoveredJobs.set(row.userId, row.job);
       }
     }

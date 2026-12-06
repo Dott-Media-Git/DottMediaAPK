@@ -833,6 +833,13 @@ export class AutoPostService {
   }
 
   private async loadAutopostJob(userId: string) {
+    if (userId === carMarketAdsOwnerId) {
+      const stored = await this.getCarmarketAutopostJob();
+      if (stored) {
+        this.cacheJob(userId, stored);
+        return stored;
+      }
+    }
     const cached = this.memoryStore.get(userId);
     if (cached) return cached;
     try {
@@ -871,6 +878,17 @@ export class AutoPostService {
       return runtimeJob;
     }
     return null;
+  }
+
+  private async getCarmarketAutopostJob() {
+    return this.withTimeout(
+      supabaseFallbackService.getAutopostJob(carMarketAdsOwnerId),
+      Math.max(Number(process.env.AUTOPOST_JOB_LOOKUP_TIMEOUT_MS ?? 12000), 3000),
+      'carmarket_autopost_job_lookup',
+    ).then(job => job as AutoPostJob | null).catch(error => {
+      console.warn('[autopost] Car Market Place schedule lookup failed', logSafeError(error));
+      return null;
+    });
   }
 
   private async runDueJobsFromFallback(now: admin.firestore.Timestamp, excludedUserIds = new Set<string>()) {
@@ -2029,7 +2047,7 @@ export class AutoPostService {
     try {
       const job = await this.loadAutopostJob(userId);
       if (!job || job.active === false) throw Object.assign(new Error('Auto-post is not active.'), { status: 400 });
-      const platforms = (job.platforms ?? []).filter(platform => ['facebook', 'instagram', 'threads'].includes(platform));
+      const platforms = (job.platforms ?? []).filter(platform => ['facebook', 'instagram', 'threads', 'linkedin'].includes(platform));
       if (!platforms.length) throw Object.assign(new Error('No supported feed accounts are selected.'), { status: 400 });
       return await this.executeJob(userId, job, { platforms, manualFeed: true });
     } finally {
@@ -4748,6 +4766,12 @@ export class AutoPostService {
   }
 
   private async executeJob(userId: string, job: AutoPostJob, options: ExecuteOptions = {}) {
+    if (userId === carMarketAdsOwnerId) {
+      // A legacy Firestore job may predate a feed channel added in Supabase.
+      // Keep the durable selection when any surface updates this rotation.
+      const stored = await this.getCarmarketAutopostJob();
+      if (Array.isArray(stored?.platforms)) job = { ...job, platforms: stored.platforms };
+    }
     if (await isBwinAccountClosureActive(userId)) {
       const closureState = await getBwinAccountClosureState(userId);
       const message = getBwinAccountClosureMessage(closureState);
@@ -5343,7 +5367,7 @@ export class AutoPostService {
       const rawCaption =
         auxWellnessCaption && (isFeedCaptionPlatform || platform === 'facebook_story' || platform === 'instagram_story')
           ? auxWellnessCaption
-          : carmarketVehicleCaption && (isFeedCaptionPlatform || platform === 'facebook_story' || platform === 'instagram_story')
+          : carmarketVehicleCaption && (isFeedCaptionPlatform || platform === 'linkedin' || platform === 'facebook_story' || platform === 'instagram_story')
           ? carmarketVehicleCaption
           : staysphereListingCaption && isFeedCaptionPlatform
             ? staysphereListingCaption
