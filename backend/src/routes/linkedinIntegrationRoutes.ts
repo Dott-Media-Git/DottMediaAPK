@@ -5,7 +5,9 @@ import createHttpError from 'http-errors';
 import { requireFirebase, requireFirebaseForm, AuthedRequest } from '../middleware/firebaseAuth';
 import { createSignedState, verifySignedState } from '../utils/oauthState';
 import { firestore } from '../db/firestore';
-import { consumeUsage, resolveBillingScope } from '../services/billing/billingService';
+import { consumeUsage, isFirestoreResourceExhausted, resolveBillingScope } from '../services/billing/billingService';
+import { supabaseFallbackService } from '../services/supabaseFallbackService';
+import { meterConnectionUsage } from '../utils/connectionUsage';
 import { oauthSuccessRedirect, sanitizeOAuthReturnUrl } from '../utils/oauthRedirect';
 
 const router = Router();
@@ -152,6 +154,7 @@ router.get('/integrations/linkedin/connect-url', requireFirebase, async (req, re
 });
 
 router.get('/integrations/linkedin/callback', async (req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
   const code = typeof req.query.code === 'string' ? req.query.code : '';
   const stateParam = typeof req.query.state === 'string' ? req.query.state : '';
   const state = verifySignedState(stateParam);
@@ -187,7 +190,7 @@ router.get('/integrations/linkedin/callback', async (req, res) => {
       timeout: 30000,
     });
   } catch (error) {
-    console.error('[linkedin] token exchange failed', error);
+    console.warn('[linkedin] token exchange failed', { status: axios.isAxiosError(error) ? error.response?.status : undefined });
     res.status(400).send(renderCallbackHtml('LinkedIn connection failed', 'Unable to exchange authorization code.'));
     return;
   }
@@ -200,42 +203,79 @@ router.get('/integrations/linkedin/callback', async (req, res) => {
 
   try {
     assertRequiredScopes(tokenResponse?.data?.scope);
-    const profile = await fetchLinkedInUrn(accessToken);
-    const existingSnap = await firestore.collection('users').doc(state.userId).get();
-    const existingData = existingSnap.exists ? existingSnap.data() : {};
-    if (!existingData?.socialAccounts?.linkedin) {
-      await consumeUsage(
-        resolveBillingScope(
-          state.userId,
-          typeof state.orgId === 'string' ? state.orgId : undefined,
-          typeof state.email === 'string' ? state.email : typeof existingData?.email === 'string' ? existingData.email : undefined,
-        ),
-        'connectedSocials',
-        1,
-      );
-    }
-    const expiresIn = Number(tokenResponse?.data?.expires_in ?? 0);
-    const refreshExpiresIn = Number(tokenResponse?.data?.refresh_token_expires_in ?? 0);
-    await firestore.collection('users').doc(state.userId).set(
-      {
-        socialAccounts: {
-          linkedin: {
-            accessToken,
-            refreshToken: tokenResponse?.data?.refresh_token ?? null,
-            accessTokenExpiresAt: expiresIn ? Date.now() + expiresIn * 1000 : null,
-            refreshTokenExpiresAt: refreshExpiresIn ? Date.now() + refreshExpiresIn * 1000 : null,
-            urn: profile.urn,
-            name: profile.name,
-            scope: tokenResponse?.data?.scope ?? getScopes().join(' '),
-            connectedAt: admin.firestore.FieldValue.serverTimestamp(),
-          },
-        },
-      },
-      { merge: true },
-    );
+  } catch {
+    res.status(403).send(renderCallbackHtml('LinkedIn connection failed', 'Grant the requested LinkedIn permissions and try connecting again.'));
+    return;
+  }
+
+  let profile: Awaited<ReturnType<typeof fetchLinkedInUrn>>;
+  try {
+    profile = await fetchLinkedInUrn(accessToken);
   } catch (error) {
-    console.error('[linkedin] failed to store integration', error);
-    res.status(400).send(renderCallbackHtml('LinkedIn connection failed', (error as Error).message));
+    console.warn('[linkedin] profile lookup failed', { status: axios.isAxiosError(error) ? error.response?.status : undefined });
+    res.status(502).send(renderCallbackHtml('LinkedIn connection failed', 'Dotti could not load your LinkedIn profile. Please try connecting again.'));
+    return;
+  }
+
+  const userRef = firestore.collection('users').doc(state.userId);
+  const supabaseConfigured = supabaseFallbackService.isConfigured();
+  const [firebaseRead, supabaseRead] = await Promise.allSettled([
+    userRef.get(),
+    supabaseFallbackService.getSocialAccounts(state.userId),
+  ]);
+  const firebaseUser = firebaseRead.status === 'fulfilled' ? firebaseRead.value.data() : undefined;
+  const supabaseUser = supabaseRead.status === 'fulfilled' ? supabaseRead.value : null;
+  if (firebaseRead.status === 'rejected' && (!supabaseConfigured || supabaseRead.status === 'rejected')) {
+    console.warn('[linkedin] connection lookup unavailable', { firestoreQuota: isFirestoreResourceExhausted(firebaseRead.reason) });
+    res.status(503).send(renderCallbackHtml('LinkedIn connection failed', 'Dotti could not check your existing connections. Please try again shortly.'));
+    return;
+  }
+
+  const email = typeof state.email === 'string' ? state.email : supabaseUser?.email ?? firebaseUser?.email ?? undefined;
+  const orgId = typeof state.orgId === 'string' ? state.orgId : undefined;
+  if (!supabaseUser?.socialAccounts?.linkedin && !firebaseUser?.socialAccounts?.linkedin) {
+    try {
+      const metering = await meterConnectionUsage(
+        () => consumeUsage(resolveBillingScope(state.userId, orgId, email), 'connectedSocials', 1),
+        isFirestoreResourceExhausted,
+        supabaseConfigured,
+      );
+      if (metering === 'quota_unavailable') console.warn('[linkedin] connection metering unavailable due to Firestore quota');
+    } catch (error) {
+      const planLimit = (error as { status?: number } | null)?.status === 402;
+      console.warn('[linkedin] connection metering failed', { planLimit, firestoreQuota: isFirestoreResourceExhausted(error) });
+      res.status(planLimit ? 402 : 503).send(renderCallbackHtml('LinkedIn connection failed', planLimit
+        ? 'Your plan has reached its connected account limit.'
+        : 'Dotti could not check your plan allowance. Please try again shortly.'));
+      return;
+    }
+  }
+
+  const expiresIn = Number(tokenResponse?.data?.expires_in ?? 0);
+  const refreshExpiresIn = Number(tokenResponse?.data?.refresh_token_expires_in ?? 0);
+  const now = Date.now();
+  const linkedin = {
+    accessToken,
+    refreshToken: tokenResponse?.data?.refresh_token ?? null,
+    accessTokenExpiresAt: expiresIn ? now + expiresIn * 1000 : null,
+    refreshTokenExpiresAt: refreshExpiresIn ? now + refreshExpiresIn * 1000 : null,
+    urn: profile.urn,
+    name: profile.name,
+    scope: tokenResponse?.data?.scope ?? getScopes().join(' '),
+    connectedAt: new Date(now).toISOString(),
+  };
+  try {
+    if (supabaseConfigured) await supabaseFallbackService.upsertSocialAccount(state.userId, 'linkedin', linkedin, email);
+    try {
+      await userRef.set({ socialAccounts: { linkedin: { ...linkedin, connectedAt: admin.firestore.FieldValue.serverTimestamp() } } },
+        { mergeFields: ['socialAccounts.linkedin'] });
+    } catch (error) {
+      if (!supabaseConfigured) throw error;
+      console.warn('[linkedin] connection saved to Supabase; Firestore mirror unavailable', { firestoreQuota: isFirestoreResourceExhausted(error) });
+    }
+  } catch (error) {
+    console.warn('[linkedin] connection save failed', { supabaseConfigured, firestoreQuota: isFirestoreResourceExhausted(error) });
+    res.status(503).send(renderCallbackHtml('LinkedIn connection failed', 'LinkedIn authorized Dotti, but Dotti could not save the connection. Please try again shortly.'));
     return;
   }
 

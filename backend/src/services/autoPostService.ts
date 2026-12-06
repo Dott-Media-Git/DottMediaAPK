@@ -432,7 +432,10 @@ export class AutoPostService {
       // OAuth callbacks write both stores. Merge them here so a transient
       // fallback-store lag cannot hide a freshly connected account from the
       // gallery Auto-post destination list.
-      if (firestoreAccounts) accounts = { ...accounts, ...firestoreAccounts };
+      if (firestoreAccounts) {
+        const linkedin = accounts.linkedin ?? firestoreAccounts.linkedin;
+        accounts = { ...accounts, ...firestoreAccounts, linkedin };
+      }
     } catch {
       // A Firestore quota or network issue should not hide accounts already
       // available in the fallback store.
@@ -5770,37 +5773,39 @@ export class AutoPostService {
 
   private async resolveCredentials(userId: string): Promise<SocialAccounts> {
     let userData: { email?: string | null; socialAccounts?: SocialAccounts } | undefined;
+    const timeout = Math.max(Number(process.env.AUTOPOST_CREDENTIALS_TIMEOUT_MS ?? 12000), 3000);
+    const storedCredentials = this.withTimeout(
+      supabaseFallbackService.getSocialAccounts(userId), timeout, 'supabase_social_accounts_lookup',
+    ).catch(error => {
+      console.warn('[autopost] supabase social account lookup failed', logSafeError(error));
+      return null;
+    });
     try {
       const userDoc = await this.withTimeout(
         firestore.collection('users').doc(userId).get(),
-        Math.max(Number(process.env.AUTOPOST_CREDENTIALS_TIMEOUT_MS ?? 12000), 3000),
+        timeout,
         'firestore_user_credentials_lookup',
       );
       userData = userDoc.data() as { email?: string | null; socialAccounts?: SocialAccounts } | undefined;
       if (userData?.socialAccounts) {
-        void supabaseFallbackService.upsertSocialAccounts(userId, {
-          email: userData.email ?? null,
-          socialAccounts: userData.socialAccounts as Record<string, unknown>,
-        }).catch(error => console.warn('[autopost] supabase social account mirror failed', logSafeError(error)));
+        const { linkedin: _linkedin, ...otherAccounts } = userData.socialAccounts;
+        if (Object.keys(otherAccounts).length) {
+          void supabaseFallbackService.upsertSocialAccounts(userId, {
+            email: userData.email ?? null,
+            socialAccounts: otherAccounts,
+          }).catch(error => console.warn('[autopost] supabase social account mirror failed', logSafeError(error)));
+        }
       }
     } catch (error) {
       console.warn('[autopost] user credential lookup failed; using runtime fallbacks', {
         userId,
         error: error instanceof Error ? error.message : String(error),
       });
-      try {
-        const fallback = await this.withTimeout(
-          supabaseFallbackService.getSocialAccounts(userId),
-          Math.max(Number(process.env.AUTOPOST_CREDENTIALS_TIMEOUT_MS ?? 12000), 3000),
-          'supabase_social_accounts_lookup',
-        );
-        if (fallback) {
-          userData = fallback as { email?: string | null; socialAccounts?: SocialAccounts };
-        }
-      } catch (fallbackError) {
-        console.warn('[autopost] supabase social account lookup failed', logSafeError(fallbackError));
-      }
     }
+    const fallback = await storedCredentials as { email?: string | null; socialAccounts?: SocialAccounts } | null;
+    if (!userData?.socialAccounts && fallback) userData = fallback;
+    const linkedin = fallback?.socialAccounts?.linkedin;
+    if (linkedin) userData = { ...userData, socialAccounts: { ...userData?.socialAccounts, linkedin } };
     const allowDefaults = !this.isNicheClientAccount(userId) && canUsePrimarySocialDefaults(userData, userId);
     const defaults = this.defaultSocialAccounts(allowDefaults);
     const userAccounts = (userData?.socialAccounts as SocialAccounts | undefined) ?? {};

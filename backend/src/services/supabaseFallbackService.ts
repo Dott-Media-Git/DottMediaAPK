@@ -1218,6 +1218,38 @@ class SupabaseFallbackService {
     });
   }
 
+  async upsertSocialAccount(userId: string, platform: string, account: Record<string, unknown>, email?: string) {
+    if (!this.isConfigured() || !userId) throw new Error('Supabase social storage is unavailable');
+    const table = 'dott_social_accounts';
+    const filter = { user_id: `eq.${userId}` };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const existing = await this.getSingleRow<{
+        email: string | null;
+        accounts: Record<string, unknown> | null;
+        updated_at: string | null;
+      }>(table, { ...filter, select: 'email,accounts,updated_at' }, 6000);
+      const previousUpdate = Date.parse(existing?.updated_at ?? '');
+      const values = {
+        email: existing?.email ?? email ?? null,
+        accounts: sanitizeJson({ ...(existing?.accounts ?? {}), [platform]: account }),
+        updated_at: new Date(Math.max(Date.now(), (previousUpdate || 0) + 1)).toISOString(),
+      };
+      // A reconnect must preserve other channels, including one changed since this read.
+      const saved = existing
+        ? await this.request<{ user_id: string }[]>('PATCH', table, {
+            params: { ...filter, updated_at: existing.updated_at ? `eq.${existing.updated_at}` : null, select: 'user_id' },
+            prefer: 'return=representation', body: values, timeoutMs: 6000,
+          })
+        : await this.request<{ user_id: string }[]>('POST', table, {
+            params: { on_conflict: 'user_id', select: 'user_id' },
+            prefer: 'resolution=ignore-duplicates,return=representation',
+            body: [{ user_id: userId, ...values }], timeoutMs: 6000,
+          });
+      if (saved.some(row => row.user_id === userId)) return;
+    }
+    throw new Error('Social account changed while saving the connection');
+  }
+
   async getSocialAccounts(userId: string, options: { includePrivate?: boolean } = {}) {
     if (!this.isConfigured() || !userId) return null;
     let row: any = null;
