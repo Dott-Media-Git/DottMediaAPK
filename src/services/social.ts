@@ -415,9 +415,13 @@ export const fetchThreadsConnectUrl = async (returnUrl?: string): Promise<{ url?
 };
 
 export type WhatsAppEmbeddedSignupConfig = { appId: string; configId: string; graphVersion: string };
+export type WhatsAppEmbeddedSignupResult = {
+  connected: boolean;
+  whatsapp?: { displayPhoneNumber?: string; verifiedName?: string };
+};
 export const fetchWhatsAppEmbeddedSignupConfig = async (): Promise<WhatsAppEmbeddedSignupConfig> => authedFetch('/integrations/whatsapp/config');
-export const completeWhatsAppEmbeddedSignup = async (payload: { code: string; wabaId: string; phoneNumberId: string; businessId?: string; orgId?: string | null }) =>
-  authedFetch('/integrations/whatsapp/complete', { method: 'POST', body: JSON.stringify(payload) });
+export const completeWhatsAppEmbeddedSignup = async (payload: { code: string; wabaId: string; phoneNumberId: string; businessId?: string; orgId?: string | null }): Promise<WhatsAppEmbeddedSignupResult> =>
+  authedFetch('/integrations/whatsapp/complete', { method: 'POST', body: JSON.stringify(payload) }, 75000);
 
 export const fetchLinkedInConnectUrl = async (returnUrl?: string): Promise<{ url?: string }> => {
   const query = returnUrl ? `?returnUrl=${encodeURIComponent(returnUrl)}` : '';

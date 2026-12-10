@@ -793,6 +793,7 @@ export const AccountIntegrationsScreen: React.FC = () => {
         } catch { /* Ignore unrelated window messages. */ }
       };
       window.addEventListener('message', sessionListener);
+      let result: Awaited<ReturnType<typeof completeWhatsAppEmbeddedSignup>>;
       try {
         const response = await new Promise<any>(resolve => fb.login(resolve, {
           config_id: config.configId,
@@ -807,9 +808,14 @@ export const AccountIntegrationsScreen: React.FC = () => {
           await new Promise(resolve => window.setTimeout(resolve, 100));
         }
         if (!sessionData?.waba_id || !sessionData?.phone_number_id) throw new Error('Meta did not return the WhatsApp account and phone number. Please finish every step and retry.');
-        await completeWhatsAppEmbeddedSignup({ code, wabaId: sessionData.waba_id, phoneNumberId: sessionData.phone_number_id, businessId: sessionData.business_id, orgId });
+        result = await completeWhatsAppEmbeddedSignup({ code, wabaId: sessionData.waba_id, phoneNumberId: sessionData.phone_number_id, businessId: sessionData.business_id, orgId });
       } finally { window.removeEventListener('message', sessionListener); }
-      await refreshSocialConnections();
+      if (!result.connected) throw new Error(t('Dotti could not confirm the WhatsApp connection.'));
+      markSocialConnected('whatsapp');
+      setAccountLabels(prev => ({
+        ...prev,
+        whatsapp: result.whatsapp?.displayPhoneNumber ?? result.whatsapp?.verifiedName ?? null,
+      }));
       setExpandedPlatform(null);
       setIntegrationNotice({ kind: 'success', title: t('WhatsApp connected'), message: t('Your WhatsApp Business number is ready to use in Dotti.'), expanded: true });
       Alert.alert(t('Success'), t('WhatsApp connected through Meta.'));

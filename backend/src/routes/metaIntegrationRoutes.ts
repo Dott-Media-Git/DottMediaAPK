@@ -4,7 +4,7 @@ import path from 'path';
 import axios from 'axios';
 import admin from 'firebase-admin';
 import createHttpError from 'http-errors';
-import { requireFirebase, requireFirebaseForm, AuthedRequest } from '../middleware/firebaseAuth';
+import { requireFirebase, requireFirebaseForm, requireFirebaseStrict, AuthedRequest } from '../middleware/firebaseAuth';
 import { createSignedState, verifySignedState } from '../utils/oauthState';
 import { firestore } from '../db/firestore';
 import { autoPostService } from '../services/autoPostService';
@@ -23,6 +23,7 @@ const CALLBACK_PATH = '/integrations/meta/callback';
 const INSTAGRAM_CALLBACK_PATH = '/integrations/instagram/callback';
 const THREADS_CALLBACK_PATH = '/integrations/threads/callback';
 const GRAPH_VERSION = process.env.META_GRAPH_VERSION ?? 'v23.0';
+const WHATSAPP_GRAPH_TIMEOUT_MS = 10000;
 const INSTAGRAM_GRAPH_VERSION = process.env.INSTAGRAM_GRAPH_VERSION ?? GRAPH_VERSION;
 const INSTAGRAM_GRAPH_BASE_URL = (() => {
   const fallback = 'https://graph.instagram.com';
@@ -523,7 +524,10 @@ const exchangeLongLivedToken = async (req: Request, shortLivedToken: string) => 
 
 const exchangeWhatsAppBusinessToken = async (req: Request, code: string) => {
   const { appId, appSecret } = getWhatsAppEmbeddedSignupConfig(req);
-  const response = await axios.get(`https://graph.facebook.com/${GRAPH_VERSION}/oauth/access_token`, { params: { client_id: appId, client_secret: appSecret, code } });
+  const response = await axios.get(`https://graph.facebook.com/${GRAPH_VERSION}/oauth/access_token`, {
+    params: { client_id: appId, client_secret: appSecret, code },
+    timeout: WHATSAPP_GRAPH_TIMEOUT_MS,
+  });
   const accessToken = response.data?.access_token as string | undefined;
   if (!accessToken) throw new Error('Meta did not return a WhatsApp business token');
   return accessToken;
@@ -536,13 +540,40 @@ const assertMetaAssetId = (value: unknown, label: string) => {
 };
 
 const fetchWhatsAppPhone = async (phoneNumberId: string, accessToken: string) => {
-  const response = await axios.get(`https://graph.facebook.com/${GRAPH_VERSION}/${phoneNumberId}`, { params: { fields: 'id,display_phone_number,verified_name,quality_rating', access_token: accessToken } });
+  const response = await axios.get(`https://graph.facebook.com/${GRAPH_VERSION}/${phoneNumberId}`, {
+    params: { fields: 'id,display_phone_number,verified_name,quality_rating' },
+    headers: { Authorization: `Bearer ${accessToken}` },
+    timeout: WHATSAPP_GRAPH_TIMEOUT_MS,
+  });
   if (String(response.data?.id ?? '') !== phoneNumberId) throw new Error('The selected WhatsApp phone number could not be verified');
   return response.data as { id: string; display_phone_number?: string; verified_name?: string; quality_rating?: string };
 };
 
 const subscribeWhatsAppWebhooks = async (wabaId: string, accessToken: string) => {
-  await axios.post(`https://graph.facebook.com/${GRAPH_VERSION}/${wabaId}/subscribed_apps`, undefined, { params: { access_token: accessToken } });
+  await axios.post(`https://graph.facebook.com/${GRAPH_VERSION}/${wabaId}/subscribed_apps`, undefined, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    timeout: WHATSAPP_GRAPH_TIMEOUT_MS,
+  });
+};
+
+const finishWhatsAppMetaStep = async <T>(step: string, operation: () => Promise<T>): Promise<T> => {
+  try {
+    return await operation();
+  } catch (error) {
+    const graphError = axios.isAxiosError(error) ? error : undefined;
+    const timedOut = graphError?.code === 'ECONNABORTED' || graphError?.code === 'ETIMEDOUT';
+    const metaCode = graphError?.response?.data?.error?.code;
+    console.warn('[whatsapp-signup] Meta step failed', {
+      step,
+      timedOut,
+      status: graphError?.response?.status,
+      metaCode: typeof metaCode === 'number' ? metaCode : undefined,
+    });
+    throw createHttpError(
+      timedOut ? 504 : 502,
+      timedOut ? `Meta took too long while ${step}. Reconnect WhatsApp to try again.` : `Meta could not finish ${step}. Reconnect WhatsApp to try again.`,
+    );
+  }
 };
 
 const fetchGrantedPermissions = async (userAccessToken: string) => {
@@ -1090,7 +1121,7 @@ router.get('/integrations/whatsapp/config', requireFirebase, async (req, res, ne
   } catch (error) { next(error); }
 });
 
-router.post('/integrations/whatsapp/complete', requireFirebase, async (req, res, next) => {
+router.post('/integrations/whatsapp/complete', requireFirebaseStrict, async (req, res, next) => {
   try {
     const authUser = (req as AuthedRequest).authUser;
     if (!authUser?.uid) throw createHttpError(401, 'Unauthorized');
@@ -1100,15 +1131,39 @@ router.post('/integrations/whatsapp/complete', requireFirebase, async (req, res,
     const wabaId = assertMetaAssetId(payload.wabaId, 'WhatsApp Business Account ID');
     const phoneNumberId = assertMetaAssetId(payload.phoneNumberId, 'WhatsApp phone number ID');
     const businessId = payload.businessId ? assertMetaAssetId(payload.businessId, 'Meta business ID') : undefined;
-    const accessToken = await exchangeWhatsAppBusinessToken(req, code);
-    const phone = await fetchWhatsAppPhone(phoneNumberId, accessToken);
-    await subscribeWhatsAppWebhooks(wabaId, accessToken);
+    const accessToken = await finishWhatsAppMetaStep('exchanging the authorization code', () => exchangeWhatsAppBusinessToken(req, code));
+    const phone = await finishWhatsAppMetaStep('verifying the WhatsApp number', () => fetchWhatsAppPhone(phoneNumberId, accessToken));
+    await finishWhatsAppMetaStep('subscribing to WhatsApp events', () => subscribeWhatsAppWebhooks(wabaId, accessToken));
     const userData = await loadStoredSocialAccounts(authUser.uid);
-    const currentAccounts = { ...(userData.socialAccounts ?? {}) };
-    const wasConnected = Boolean(currentAccounts.whatsapp?.accessToken && currentAccounts.whatsapp?.phoneNumberId);
-    currentAccounts.whatsapp = { accessToken, phoneNumberId, wabaId, ...(businessId ? { businessId } : {}), ...(phone.display_phone_number ? { displayPhoneNumber: phone.display_phone_number } : {}), ...(phone.verified_name ? { verifiedName: phone.verified_name } : {}), ...(phone.quality_rating ? { qualityRating: phone.quality_rating } : {}), provider: 'meta_embedded_signup', connectedAt: new Date().toISOString() };
-    if (!wasConnected) await consumeUsage(resolveBillingScope(authUser.uid, typeof payload.orgId === 'string' ? payload.orgId : undefined, authUser.email ?? userData.email ?? undefined), 'connectedSocials', 1);
-    await persistSocialAccounts(authUser.uid, { email: userData.email ?? authUser.email ?? null, socialAccounts: currentAccounts });
+    const previous = userData.socialAccounts?.whatsapp;
+    const whatsapp = {
+      accessToken,
+      phoneNumberId,
+      wabaId,
+      ...(businessId ? { businessId } : {}),
+      ...(phone.display_phone_number ? { displayPhoneNumber: phone.display_phone_number } : {}),
+      ...(phone.verified_name ? { verifiedName: phone.verified_name } : {}),
+      ...(phone.quality_rating ? { qualityRating: phone.quality_rating } : {}),
+      ...(previous?.phoneNumberId === phoneNumberId && previous.recipientPhoneNumbers
+        ? { recipientPhoneNumbers: previous.recipientPhoneNumbers }
+        : {}),
+      provider: 'meta_embedded_signup',
+      connectedAt: new Date().toISOString(),
+    };
+    if (!previous?.accessToken || !previous?.phoneNumberId) {
+      const metering = await meterConnectionUsage(() => consumeUsage(
+        resolveBillingScope(authUser.uid, typeof payload.orgId === 'string' ? payload.orgId : undefined, authUser.email ?? userData.email ?? undefined),
+        'connectedSocials',
+        1,
+      ), isFirestoreResourceExhausted, supabaseFallbackService.isConfigured());
+      if (metering === 'quota_unavailable') {
+        console.warn('[whatsapp-signup] connection usage unavailable because Firestore quota is exhausted');
+      }
+    }
+    await persistSocialAccounts(authUser.uid, {
+      email: userData.email ?? authUser.email ?? null,
+      socialAccounts: { whatsapp },
+    });
     res.json({ connected: true, whatsapp: { phoneNumberId, wabaId, displayPhoneNumber: phone.display_phone_number, verifiedName: phone.verified_name } });
   } catch (error) { next(error); }
 });
