@@ -80,3 +80,14 @@ test('blocks unverified links, phone numbers and quoted prices from the provider
   assert.equal(isCarmarketOwner(CARMARKET_OWNER_ID), true);
   assert.equal(isCarmarketOwner('other-workspace'), false);
 });
+
+test('quotes the listed currency for a price follow-up', async () => {
+  const catalogue = readPublicVehicleCards('<a href="/vehicle-detail?id=prado"><h3>Toyota Prado</h3><span>$45,000</span></a>');
+  const reply = await generateCarmarketDmReply('How much?', {
+    readHistory: async () => [{ role: 'customer', text: 'I am looking at a Toyota Prado.' }],
+    loadListings: async () => catalogue,
+    complete: async () => 'The Prado listing shows $45,000. The seller can confirm the current price.',
+  });
+  assert.equal(catalogue[0].price, 'USD 45,000');
+  assert.match(reply, /listing shows \$45,000/);
+});

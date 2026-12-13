@@ -51,7 +51,9 @@ export function readPublicVehicleCards(html: string): Listing[] {
       const verifiedUrl = APP_ORIGIN + '/vehicle-detail?id=' + encodeURIComponent(link.searchParams.get('id')!);
       const card = $(anchor).clone();
       card.find('*').after(' ');
-      const price = normalize(card.text()).match(/\bUGX\s*[1-9]\d{0,2}(?:,\d{3})+(?![\d,])/i)?.[0];
+      const shownPrices = new Set((normalize(card.text()).match(/(?:\b(?:UGX|USD)\s*|[$])[1-9]\d{0,2}(?:,\d{3})+(?![\d,])/gi) ?? [])
+        .map(price => price.replace(/^[$]\s*/, 'USD ').replace(/^(USD|UGX)\s*/i, (_, currency: string) => currency.toUpperCase() + ' ')));
+      const price = shownPrices.size === 1 ? [...shownPrices][0] : undefined;
       listings.set(verifiedUrl, { title, url: verifiedUrl, ...(price ? { price } : {}) });
     } catch { /* Skip malformed listing cards. */ }
   });
@@ -66,13 +68,21 @@ export async function getCarmarketPublicListings() {
   loading ??= (async () => {
     let listings: Listing[] = [];
     try {
-      const response = await fetch(APP_ORIGIN + '/homepage', { redirect: 'error', signal: AbortSignal.timeout(1600) });
+      const response = await fetch(APP_ORIGIN + '/homepage', { redirect: 'error', signal: AbortSignal.timeout(9000) });
       if (response.ok) listings = readPublicVehicleCards(await response.text());
     } catch { /* Use the marketplace link when its catalog cannot be reached. */ }
     cached = { listings, expiresAt: Date.now() + (listings.length ? LISTING_TTL_MS : 20_000) };
     return listings;
   })().finally(() => { loading = undefined; });
-  return loading;
+  // Let one refresh finish in the background when the catalog is cold.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([loading, new Promise<Listing[]>(resolve => {
+      timer = setTimeout(() => resolve([]), 1800);
+    })]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 const genericTerms = new Set([
@@ -174,7 +184,7 @@ export async function generateCarmarketDmReply(
     const links = reply.match(/(?:https?:\/\/|www\.)[^\s<>()]+/gi) ?? [];
     if (links.some(link => !allowedLinks.has(link.replace(/[.,!?]+$/, '').replace(/\/$/, '')))) return fallback;
     const quotes = reply.match(/(?:\b(?:UGX|USD|USh)\s*|[$])\d[\d,.]*(?:\s*(?:million|m|k))?\b|\b\d[\d,.]*\s*(?:million|m|k)?\s*(?:UGX|USD|shillings)\b/gi) ?? [];
-    const normalizeQuote = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normalizeQuote = (value: string) => value.toLowerCase().replace(/^[$]/, 'usd').replace(/[^a-z0-9]/g, '');
     const verifiedPrices = new Set(listings.flatMap(listing => listing.price ? [normalizeQuote(listing.price)] : []));
     if (quotes.some(quote => !verifiedPrices.has(normalizeQuote(quote)))) return fallback;
     if (modelText(reply).includes('[phone]') || modelText(reply).includes('[email]')) return fallback;
