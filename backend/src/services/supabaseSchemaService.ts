@@ -192,6 +192,15 @@ create table if not exists public.dott_metric_daily (
 
 create index if not exists dott_metric_daily_scope_metric_date_idx
   on public.dott_metric_daily (scope_key, metric, date desc);
+
+create table if not exists public.dott_heygen_video_loops (
+  user_id text primary key,
+  version integer not null default 0,
+  state jsonb not null
+);
+alter table public.dott_heygen_video_loops enable row level security;
+revoke all on table public.dott_heygen_video_loops from public, anon, authenticated;
+grant select, insert, update, delete on table public.dott_heygen_video_loops to service_role;
 `;
 
 let initializationPromise: Promise<boolean> | null = null;

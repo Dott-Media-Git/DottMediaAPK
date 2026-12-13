@@ -14,6 +14,7 @@ import {
   View
 } from 'react-native';
 import { DMButton } from '@components/DMButton';
+import { HeyGenVideoLoop } from '@components/HeyGenVideoLoop';
 import { PlatformSelector } from '@components/PlatformSelector';
 import { colors } from '@constants/colors';
 import { generateContent, publishPostNow, type GeneratedSocialContent } from '@services/social';
@@ -419,6 +420,7 @@ export const CreateContentScreen: React.FC = () => {
         <Text style={styles.noticeText}>{noticeMessage}</Text>
       </Animated.View>
       <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+        <HeyGenVideoLoop />
         <View style={styles.card}>
           <Text style={styles.label}>{t('Prompt')}</Text>
           <TextInput

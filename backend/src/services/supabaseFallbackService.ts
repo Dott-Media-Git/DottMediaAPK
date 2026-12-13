@@ -5,6 +5,7 @@ import dns from 'dns';
 import https from 'https';
 import { resolveAnalyticsScopeKey, type AnalyticsScope } from './analyticsScope';
 import { resolveFacebookPageBinding } from './facebookPageBinding';
+import type { VideoLoopRow, VideoLoopState } from './heygenVideoLoopState';
 
 type QueryValue = string | number | boolean | null | undefined;
 
@@ -1452,7 +1453,38 @@ class SupabaseFallbackService {
     });
   }
 
+  async getHeyGenVideoLoop(userId: string) {
+    return this.getSingleRow<VideoLoopRow>('dott_heygen_video_loops', { user_id: `eq.${userId}` });
+  }
+
+  async createHeyGenVideoLoop(userId: string, state: VideoLoopState) {
+    const rows = await this.request<VideoLoopRow[]>('POST', 'dott_heygen_video_loops', {
+      params: { on_conflict: 'user_id' },
+      prefer: 'resolution=ignore-duplicates,return=representation',
+      body: { user_id: userId, state },
+    });
+    return rows[0] ?? null;
+  }
+
+  async updateHeyGenVideoLoop(row: VideoLoopRow, state: VideoLoopState) {
+    const rows = await this.request<VideoLoopRow[]>('PATCH', 'dott_heygen_video_loops', {
+      params: { user_id: `eq.${row.user_id}`, version: `eq.${row.version}` },
+      prefer: 'return=representation',
+      body: { state, version: row.version + 1 },
+    });
+    return rows[0] ?? null;
+  }
+
   async deleteUserData(userId: string) {
+    if (userId === process.env.HEYGEN_VIDEO_OWNER_ID?.trim()) {
+      if (this.hasDatabaseFallback()) {
+        await this.databaseQuery('delete from public.dott_heygen_video_loops where user_id = $1', [userId])
+          .catch(error => { if (error?.code !== '42P01') throw error; });
+      } else if (this.isConfigured()) {
+        await this.request('DELETE', 'dott_heygen_video_loops', { params: { user_id: `eq.${userId}` } })
+          .catch(error => { if (error?.response?.data?.code !== 'PGRST205') throw error; });
+      }
+    }
     const tables = [
       'dott_social_logs',
       'dott_social_daily',

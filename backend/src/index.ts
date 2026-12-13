@@ -28,6 +28,8 @@ import engagementWebhookRoutes from './routes/engagementWebhookRoutes';
 import webWidgetRoutes from './routes/webWidgetRoutes';
 import adminRoutes from './routes/adminRoutes';
 import contentRoutes from './routes/contentRoutes';
+import heygenVideoLoopRoutes from './routes/heygenVideoLoopRoutes';
+import { scheduleHeyGenVideoLoop } from './services/heygenVideoLoopService';
 import footballTrendRoutes from './routes/footballTrendRoutes';
 import trendRoutes from './routes/trendRoutes';
 import socialRoutes from './routes/socialRoutes';
@@ -91,6 +93,7 @@ if (config.security.allowMockAuth) {
   console.warn('Skipping automation workers in mock mode');
 } else {
   void initializeAutomation();
+  scheduleHeyGenVideoLoop();
 }
 
 const notificationDispatcher = new NotificationDispatcher();
@@ -227,6 +230,7 @@ app.use('/api', automationRoutes);
 app.use('/api', assistantRoutes);
 app.use('/api', analyticsRoutes);
 app.use('/api', contentRoutes);
+app.use('/api', heygenVideoLoopRoutes);
 app.use('/api', trendRoutes);
 if (footballTrendsEnabled) {
   app.use('/api', footballTrendRoutes);

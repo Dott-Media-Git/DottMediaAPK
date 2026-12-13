@@ -46,6 +46,7 @@ export type SchedulePayload = {
   scheduledFor: string;
   timesPerDay: number;
   billingUsageConsumed?: boolean;
+  reservePostingAllowance?: (count: number) => Promise<void>;
 };
 
 export class SocialSchedulingService {
@@ -153,6 +154,8 @@ export class SocialSchedulingService {
         docsToCreate.push({ id: scheduledPostsCollection.doc().id, platform, scheduledFor: slot });
       }
     }
+
+    await payload.reservePostingAllowance?.(docsToCreate.length);
 
     const batch = firestore.batch();
     const createdAt = new Date();

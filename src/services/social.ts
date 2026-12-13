@@ -16,6 +16,37 @@ const MEDIA_UPLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 const MEDIA_UPLOAD_ATTEMPTS = 3;
 const MAX_MEDIA_FILE_BYTES = 80 * 1024 * 1024;
 
+export type VideoLoopChannel = 'instagram_reels' | 'facebook' | 'linkedin';
+export type VideoLoopSettings = {
+  brief: string;
+  intervalHours: 24 | 48 | 168;
+  monthlyLimit: number;
+  mode: 'review' | 'automatic';
+  platforms: VideoLoopChannel[];
+  enabled: boolean;
+};
+export type VideoLoopState = {
+  settings: VideoLoopSettings;
+  nextRun: string | null;
+  period: string;
+  used: number;
+  episode?: {
+    id: string;
+    status: 'queued' | 'preparing' | 'rendering' | 'ready' | 'publishing' | 'scheduled' | 'failed';
+    title?: string;
+    script?: string;
+    caption?: string;
+    error?: string;
+  };
+};
+export type VideoLoopResponse = {
+  available: boolean;
+  configured?: boolean;
+  state?: VideoLoopState | null;
+  platforms?: VideoLoopChannel[];
+  channelLabels?: Partial<Record<VideoLoopChannel, string>>;
+};
+
 const mergeAbortSignals = (externalSignal: AbortSignal | null | undefined, timeoutMs: number) => {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -64,6 +95,16 @@ async function authedFetch(path: string, options: RequestInit = {}, timeoutMs = 
   }
   return response.json();
 }
+
+export const fetchVideoLoop = (): Promise<VideoLoopResponse> => authedFetch('/content/video-loop');
+export const saveVideoLoop = (settings: VideoLoopSettings): Promise<{ state: VideoLoopState }> =>
+  authedFetch('/content/video-loop', { method: 'PUT', body: JSON.stringify(settings) });
+export const generateVideoDraft = (): Promise<{ state: VideoLoopState }> =>
+  authedFetch('/content/video-loop/generate', { method: 'POST' });
+export const reviewVideoDraft = (id: string, action: 'publish' | 'discard'): Promise<{ state: VideoLoopState }> =>
+  authedFetch('/content/video-loop/review', { method: 'POST', body: JSON.stringify({ id, action }) });
+export const fetchVideoDraftPreview = (id: string): Promise<{ url: string }> =>
+  authedFetch(`/content/video-loop/preview/${encodeURIComponent(id)}`);
 
 async function authedMultipartFetch(path: string, body: FormData) {
   if (!API_BASE) throw new Error('Missing API URL');
