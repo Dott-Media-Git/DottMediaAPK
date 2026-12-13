@@ -179,6 +179,9 @@ export async function generateDirectMessageReply(
   if (!userId || !isCarmarketOwner(userId)) return generateReply(message, platform, userId, 'message', identity);
   const accountId = platform === 'facebook' ? identity.pageId : identity.accountId;
   const enabled = aiRepliesEnabled();
+  const model = process.env.CARMARKET_DM_MODEL?.trim() || (
+    config.assistantAI.provider === 'nvidia' ? 'minimaxai/minimax-m3.1-flash' : config.assistantAI.model
+  );
   if (!enabled) console.warn('[carmarket-dm] AI provider disabled or unconfigured', { platform });
   return generateCarmarketDmReply(message, {
     readHistory: async () => {
@@ -199,7 +202,7 @@ export async function generateDirectMessageReply(
       // before a Firestore read, so a quota outage cannot delay this reply.
       await consumeUsage(resolveBillingScope(userId), 'aiReplies');
       const completion = await replyAI.chat.completions.create({
-        model: config.assistantAI.model,
+        model,
         temperature: 0.45,
         max_tokens: 200,
         messages,
