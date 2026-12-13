@@ -697,6 +697,25 @@ class SupabaseFallbackService {
     }
   }
 
+  async listRecentDirectMessages(channel: 'facebook' | 'instagram', ownerId: string, accountId: string, senderId: string) {
+    type Row = { id: string; message: string | null; reply: string | null; status: string };
+    if (!this.isConfigured()) return [] as Row[];
+    const rows = await this.request<Row[]>('GET', 'dott_inbound_messages', {
+      timeoutMs: 1200,
+      params: {
+        select: 'id,message,reply,status',
+        channel: `eq.${channel}`,
+        message_type: 'eq.dm',
+        sender_id: `eq.${senderId}`,
+        'payload->>ownerId': `eq.${ownerId}`,
+        'payload->>accountId': `eq.${accountId}`,
+        order: 'received_at.desc,id.desc',
+        limit: 12,
+      },
+    });
+    return Array.isArray(rows) ? rows : [];
+  }
+
   async saveInstagramAutoResponsePreference(userId: string, enabled: boolean) {
     await this.request('POST', 'dott_inbound_messages', {
       params: { on_conflict: 'id' },

@@ -5,7 +5,9 @@ import { firestore } from '../db/firestore.js';
 import { pickFallbackReply, FallbackKind } from './fallbackReplyLibrary.js';
 import { resolveBrandIdForClient } from './brandKitService.js';
 import { OPENAI_REPLY_TIMEOUT_MS } from '../utils/openaiTimeout.js';
-import { consumeUsageForUserId } from './billing/billingService.js';
+import { consumeUsage, consumeUsageForUserId, resolveBillingScope } from './billing/billingService.js';
+import { generateCarmarketDmReply, getCarmarketPublicListings, isCarmarketOwner, type DmHistory, type DmTurn } from './carmarketDmReply.js';
+import { supabaseFallbackService } from './supabaseFallbackService.js';
 
 const GRAPH_VERSION = 'v19.0';
 const SETTINGS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -166,6 +168,52 @@ const getReplyProfile = async (userId?: string, identity?: ReplyAccountIdentity)
     return null;
   }
 };
+
+export async function generateDirectMessageReply(
+  message: string,
+  platform: 'instagram' | 'facebook',
+  userId: string | undefined,
+  identity: ReplyAccountIdentity,
+  history: DmHistory,
+) {
+  if (!userId || !isCarmarketOwner(userId)) return generateReply(message, platform, userId, 'message', identity);
+  const accountId = platform === 'facebook' ? identity.pageId : identity.accountId;
+  const enabled = aiRepliesEnabled();
+  if (!enabled) console.warn('[carmarket-dm] AI provider disabled or unconfigured', { platform });
+  return generateCarmarketDmReply(message, {
+    readHistory: async () => {
+      if (history.turns) return history.turns;
+      if (!accountId || !history.senderId) return [];
+      const rows = await supabaseFallbackService.listRecentDirectMessages(platform, userId, accountId, history.senderId);
+      return rows.reverse().flatMap(row => {
+        if (row.id === history.storageId) return [];
+        const turns: DmTurn[] = [];
+        if (row.message) turns.push({ role: 'customer', text: row.message });
+        if (row.status === 'sent' && row.reply) turns.push({ role: 'business', text: row.reply.replace(/^Automated reply · /, '') });
+        return turns;
+      });
+    },
+    loadListings: getCarmarketPublicListings,
+    complete: enabled ? async messages => {
+      // Use the existing owner-managed billing scope. Its exemption is checked
+      // before a Firestore read, so a quota outage cannot delay this reply.
+      await consumeUsage(resolveBillingScope(userId), 'aiReplies');
+      const completion = await replyAI.chat.completions.create({
+        model: config.assistantAI.model,
+        temperature: 0.45,
+        max_tokens: 200,
+        messages,
+      }, { timeout: 6500, maxRetries: 0 });
+      return completion.choices[0]?.message?.content;
+    } : undefined,
+    onAiFailure: error => console.warn('[carmarket-dm] AI reply unavailable', {
+      platform,
+      provider: config.assistantAI.provider,
+      status: error instanceof OpenAI.APIError ? error.status : undefined,
+      type: error instanceof Error ? error.name : undefined,
+    }),
+  });
+}
 
 export async function generateReply(
   message: string,
@@ -415,23 +463,27 @@ export async function replyToInstagramLoginMessage(userId: string, message: stri
   }
 }
 
-export async function replyToFacebookMessage(userId: string, message: string, pageToken?: string) {
+export async function replyToFacebookMessage(userId: string, message: string, pageToken?: string, options?: { requireReceipt?: boolean }) {
   const url = `https://graph.facebook.com/v19.0/me/messages`;
-  const token = pageToken ?? process.env.FACEBOOK_PAGE_TOKEN;
+  const token = options?.requireReceipt ? pageToken : (pageToken ?? process.env.FACEBOOK_PAGE_TOKEN);
   if (!token) {
+    if (options?.requireReceipt) throw new Error('Messenger page credential unavailable');
     console.warn('FACEBOOK_PAGE_TOKEN missing, skipping FB DM reply', { userId });
     return;
   }
   try {
-    await axios.post(
+    const response = await axios.post<{ message_id?: string }>(
       url,
       {
         recipient: { id: userId },
         messaging_type: 'RESPONSE',
         message: { text: message },
       },
-      { params: { access_token: token } },
+      options?.requireReceipt
+        ? { headers: { Authorization: `Bearer ${token}` }, timeout: 8000 }
+        : { params: { access_token: token } },
     );
+    if (options?.requireReceipt && !response.data?.message_id) throw new Error('Messenger send receipt missing');
   } catch (error) {
     throw formatAxiosError(error, 'FB DM reply');
   }

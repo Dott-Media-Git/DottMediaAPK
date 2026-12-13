@@ -2,13 +2,14 @@ import cron from 'node-cron';
 import axios from 'axios';
 import admin from 'firebase-admin';
 import { firestore } from '../db/firestore';
-import { generateReply, replyToInstagramLoginMessage } from '../services/autoReplyService';
+import { generateDirectMessageReply, replyToInstagramLoginMessage } from '../services/autoReplyService';
+import { isCarmarketOwner, recentInstagramTurns } from '../services/carmarketDmReply';
 import {
   getInstagramLoginAccounts,
   getInstagramLoginToken,
   InstagramLoginAccount,
 } from '../services/instagramAccountRegistry';
-import { recordOptOutIfRequested, recordOutreachOptIn } from '../services/outreachConsentService';
+import { isOptOutText, recordOptOutIfRequested, recordOutreachOptIn } from '../services/outreachConsentService';
 import { getInstagramAutoResponseEnabledForAccount } from '../services/instagramInboxService';
 import { syncInstagramInboxForUser } from '../services/instagramInboxSyncService';
 import { supabaseFallbackService } from '../services/supabaseFallbackService';
@@ -130,7 +131,7 @@ const upsertReplyStatus = async (
 
 const reserveMessage = async (
   target: InstagramLoginAccount,
-  message: NonNullable<IgConversation['messages']>['data'][number],
+  message: NonNullable<NonNullable<IgConversation['messages']>['data']>[number],
 ) => {
   const messageId = String(message.id ?? '').trim();
   const memoryKey = `${target.key}:${messageId}`;
@@ -247,15 +248,27 @@ export const pollInstagramDmsOnce = async () => {
       const conversations = await fetchConversations(accessToken);
       for (const conversation of conversations) {
         const messages = conversation.messages?.data ?? [];
+        const carmarket = isCarmarketOwner(target.userId);
+        const latestText = carmarket ? messages.find(message => message.id && message.from?.id && message.message?.trim()) : undefined;
         for (const message of messages.reverse()) {
           const reserved = await reserveMessage(target, message);
           if (!reserved) continue;
+          if (carmarket && (message !== latestText || isOptOutText(reserved.text) ||
+              Date.now() - Date.parse(message.created_time ?? '') >= 24 * 60 * 60_000)) {
+            await upsertReplyStatus(reserved.docRef, 'disabled', undefined, reserved.storageId);
+            continue;
+          }
           if (!(await getInstagramAutoResponseEnabledForAccount(target.userId, target.username))) {
             await upsertReplyStatus(reserved.docRef, 'disabled', undefined, reserved.storageId);
             continue;
           }
           try {
-            const reply = await generateReply(reserved.text, 'instagram', target.userId, 'message', { username: target.username });
+            const reply = await generateDirectMessageReply(reserved.text, 'instagram', target.userId, { username: target.username }, {
+              senderId: reserved.senderId,
+              storageId: reserved.storageId,
+              turns: carmarket ? recentInstagramTurns(messages, message, row =>
+                row.from?.username?.toLowerCase() === target.username.toLowerCase()) : undefined,
+            });
             if (!(await getInstagramAutoResponseEnabledForAccount(target.userId, target.username))) {
               await upsertReplyStatus(reserved.docRef, 'disabled', undefined, reserved.storageId);
               continue;

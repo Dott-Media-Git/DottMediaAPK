@@ -3,6 +3,7 @@ import axios from 'axios';
 import admin from 'firebase-admin';
 import {
   generateReply,
+  generateDirectMessageReply,
   replyToFacebookComment,
   replyToInstagramComment,
   replyToInstagramMessage,
@@ -34,6 +35,7 @@ import { supabaseFallbackService } from '../services/supabaseFallbackService.js'
 import { verifyMetaWebhookSignature } from '../utils/metaWebhookSignature';
 import { isInMessengerReplyWindow, storeFacebookPageEvents, type FacebookPageMessage } from '../services/facebookPageWebhook';
 import { replyWithDeadline } from '../services/replyWithDeadline';
+import { isCarmarketOwner } from '../services/carmarketDmReply';
 
 const router = Router();
 const verifyToken = process.env.META_VERIFY_TOKEN ?? process.env.VERIFY_TOKEN;
@@ -61,11 +63,10 @@ async function replyToOptedInPageMessage(event: FacebookPageMessage) {
     const page = stored?.socialAccounts?.facebook as { pageId?: string; pageName?: string; accessToken?: string } | undefined;
     if (page?.pageId !== event.pageId || !page.accessToken) throw new Error('Page credential unavailable');
     const fallback = `Thanks for contacting ${page.pageName || 'us'}! Please share a few details so our team can help.`;
-    const reply = await replyWithDeadline(
-      generateReply(event.message, 'facebook', event.ownerId, 'message', { pageId: event.pageId }),
-      fallback,
-      4000,
-    );
+    const generated = generateDirectMessageReply(event.message, 'facebook', event.ownerId, { pageId: event.pageId }, {
+      senderId: event.senderId, storageId: event.id,
+    });
+    const reply = isCarmarketOwner(event.ownerId) ? await generated : await replyWithDeadline(generated, fallback, 4000);
     const binding = await supabaseFallbackService.findFacebookPageBinding(event.pageId);
     if (!binding?.messengerAutoReplySince || binding.userId !== event.ownerId ||
       event.timestamp < binding.messengerAutoReplySince || !isInMessengerReplyWindow(event.timestamp)) return;
@@ -626,9 +627,9 @@ router.post('/meta/webhook', async (req, res) => {
 
         // Instagram message events (changes payload)
         if (change.field === 'messages' && body.object === 'instagram') {
-          // Ngogo's Instagram Login inbox poller owns DM replies and uses an
+          // Account inbox polling owns these DM replies and uses an
           // atomic message reservation; avoid a second independent sender.
-          if (instagramContext?.userId === 'ouwaugr76lhdQ6IJbTuoCK9yMV93') continue;
+          if (instagramContext?.userId === 'ouwaugr76lhdQ6IJbTuoCK9yMV93' || isCarmarketOwner(instagramContext?.userId)) continue;
           const messages = Array.isArray(change.value?.messages) ? change.value.messages : [];
           for (const msg of messages) {
             const senderId = typeof msg?.from === 'string' ? msg.from : msg?.from?.id as string | undefined;
@@ -761,16 +762,53 @@ router.post('/meta/webhook', async (req, res) => {
         for (const event of entry.messaging) {
           const senderId = event.sender?.id as string | undefined;
           const message = event.message?.text as string | undefined;
-          logEvent('DM event', { senderId, message, object: body.object });
+
           if (!senderId || !message) continue;
 
           // Avoid replying to self
           const context = body.object === 'instagram' ? instagramContext : facebookContext;
-          if (body.object === 'instagram' && context?.userId === 'ouwaugr76lhdQ6IJbTuoCK9yMV93') continue;
+          const carmarket = isCarmarketOwner(context?.userId);
+          if (!carmarket) logEvent('DM event', { senderId, message, object: body.object });
+          if (body.object === 'instagram' && (context?.userId === 'ouwaugr76lhdQ6IJbTuoCK9yMV93' || carmarket)) continue;
           const ownId = body.object === 'instagram'
             ? (context?.accountId ?? igBusinessId)
             : (context?.pageId ?? pageId);
           if (ownId && senderId === ownId) continue;
+
+          if (carmarket && body.object === 'page' && context?.userId && context.pageId) {
+            const id = String(event.message?.mid ?? '');
+            const timestamp = Number(event.timestamp);
+            if (!id || event.message?.is_echo || String(event.recipient?.id ?? '') !== context.pageId ||
+                !isInMessengerReplyWindow(timestamp)) continue;
+            const storageId = `facebook_page_dm_${context.pageId}_${id}`;
+            const reserved = await supabaseFallbackService.reserveInboundMessage({
+              id: storageId, channel: 'facebook', senderId, message, messageType: 'dm', status: 'pending',
+              payload: { ownerId: context.userId, accountId: context.pageId, source: 'page_webhook' },
+            });
+            if (!reserved) continue;
+            if (isOptOutText(message)) {
+              await recordOptOutIfRequested({ platform: 'facebook', ownerId: context.userId, recipientId: senderId, text: message });
+              await supabaseFallbackService.updateInboundMessage(storageId, { status: 'disabled' });
+              continue;
+            }
+            try {
+              const reply = await generateDirectMessageReply(message, 'facebook', context.userId, { pageId: context.pageId }, {
+                senderId, storageId,
+              });
+              if (!isInMessengerReplyWindow(timestamp)) {
+                await supabaseFallbackService.updateInboundMessage(storageId, { status: 'expired' });
+                continue;
+              }
+              await replyToFacebookMessage(senderId, reply, context.accessToken, { requireReceipt: true });
+              await supabaseFallbackService.updateInboundMessage(storageId, { status: 'sent', reply }).catch(() => {
+                console.warn('[carmarket-dm] Messenger accepted a reply but its receipt could not be saved');
+              });
+              await incrementInboundAnalytics({ messages: 1 }, { scopeId: context.orgId ?? context.userId }).catch(() => undefined);
+            } catch {
+              await supabaseFallbackService.updateInboundMessage(storageId, { status: 'failed', error: 'Messenger reply could not be confirmed' }).catch(() => undefined);
+            }
+            continue;
+          }
 
           const analyticsScopeId = context?.orgId ?? context?.userId;
           const inboundRef = await saveInbound({

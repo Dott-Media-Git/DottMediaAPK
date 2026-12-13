@@ -1,7 +1,9 @@
 import axios from 'axios';
 import admin from 'firebase-admin';
 import { firestore } from '../db/firestore';
-import { generateReply, replyToInstagramLoginMessage, replyToInstagramMessage } from './autoReplyService';
+import { generateDirectMessageReply, replyToInstagramLoginMessage, replyToInstagramMessage } from './autoReplyService';
+import { isCarmarketOwner, recentInstagramTurns } from './carmarketDmReply';
+import { isOptOutText, recordOptOutIfRequested } from './outreachConsentService';
 import {
   getInstagramAutoResponseEnabledForAccount,
   getStoredInstagramAccount,
@@ -163,7 +165,8 @@ export async function syncInstagramInboxForUser(
   const existingRows = await withTimeout(supabaseFallbackService.listInboundMessages('instagram', 500).catch(() => []), 5000, []);
   const existingIds = new Set(existingRows.map(row => String(row.id ?? '')));
   const shouldSendReplies = options.sendReplies !== false;
-  const autoResponseEnabled = shouldSendReplies
+  const carmarket = isCarmarketOwner(userId);
+  const autoResponseEnabled = shouldSendReplies || carmarket
     ? await getInstagramAutoResponseEnabledForAccount(userId, [account.accountId, account.username ?? ''])
     : false;
   let synced = 0;
@@ -173,6 +176,7 @@ export async function syncInstagramInboxForUser(
 
   for (const conversation of conversations) {
     const messages = [...(conversation.messages?.data ?? [])].reverse();
+    const latestText = carmarket ? conversation.messages?.data?.find(message => message.id && message.from?.id && message.message?.trim()) : undefined;
     for (const message of messages) {
       const messageId = String(message.id ?? '').trim();
       const text = String(message.message ?? '').trim();
@@ -197,9 +201,16 @@ export async function syncInstagramInboxForUser(
         updatedAt: admin.firestore.Timestamp.now(),
       };
 
+      // A display-only refresh must not claim messages reserved for the poller.
+      if (carmarket && autoResponseEnabled && !shouldSendReplies) {
+        syncedMessages.push(serializeInstagramMessage(storageId, payload));
+        synced += 1;
+        continue;
+      }
+
       let firestoreRef: admin.firestore.DocumentReference<admin.firestore.DocumentData> | null = null;
       let fallbackStored = false;
-      const durableReservation = userId === NGOGO_USER_ID && supabaseFallbackService.isConfigured();
+      const durableReservation = (userId === NGOGO_USER_ID || carmarket) && supabaseFallbackService.isConfigured();
       if (durableReservation) {
         try {
           fallbackStored = await supabaseFallbackService.reserveInboundMessage({
@@ -254,19 +265,29 @@ export async function syncInstagramInboxForUser(
         continue;
       }
 
-      if (!autoResponseEnabled) {
+      if (!autoResponseEnabled || (carmarket && (message !== latestText || isOptOutText(text)))) {
+        if (carmarket && isOptOutText(text)) {
+          await recordOptOutIfRequested({ platform: 'instagram', ownerId: userId, recipientId: senderId, text }).catch(() => undefined);
+        }
         if (firestoreRef) await firestoreRef.set({ replyStatus: 'disabled', replyAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
         await supabaseFallbackService.updateInboundMessage(storageId, { status: 'disabled' }).catch(() => undefined);
         continue;
       }
 
       try {
-        if (durableReservation && Date.now() - new Date(createdAt).getTime() > 24 * 60 * 60 * 1000) {
+        const age = Date.now() - Date.parse(carmarket ? message.created_time ?? '' : createdAt);
+        if ((durableReservation || carmarket) && (!Number.isFinite(age) || age < -60_000 || age >= 24 * 60 * 60 * 1000)) {
+          if (firestoreRef) await firestoreRef.set({ replyStatus: 'expired' }, { merge: true });
           await supabaseFallbackService.updateInboundMessage(storageId, { status: 'expired', error: 'Reply window expired' });
           continue;
         }
-        const generated = generateReply(text, 'instagram', userId, 'message', { accountId: account.accountId, username: account.username });
-        const reply = durableReservation
+        const generated = generateDirectMessageReply(text, 'instagram', userId, {
+          accountId: account.accountId, username: account.username,
+        }, {
+          senderId, storageId,
+          turns: carmarket ? recentInstagramTurns(messages, message, row => isMessageFromAccount(row, account)) : undefined,
+        });
+        const reply = durableReservation && userId === NGOGO_USER_ID
           ? await replyWithDeadline(generated, pickFallbackReply({ channel: 'instagram', kind: 'message', profile: 'ngogo' }), 10000)
           : await generated;
         if (!(await getInstagramAutoResponseEnabledForAccount(userId, [account.accountId, account.username ?? '']))) {
