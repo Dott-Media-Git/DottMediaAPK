@@ -10,6 +10,8 @@ import {
   isPreferredCarmarketModel,
   hasRecentCarmarketStock,
   CARMARKET_AUTOPOST_SOURCES,
+  getCarmarketAppListingCandidates,
+  CARMARKET_HIGH_VALUE_MIN_UGX,
 } from './carmarketVehicleSelection.js';
 
 export type BeforwardVehicle = {
@@ -282,8 +284,8 @@ export async function fetchBeforwardVehicle(url: string): Promise<BeforwardVehic
   };
 }
 
-async function pickCarbarnVehicle(options: { recentStockNos?: Set<string> } = {}): Promise<BeforwardVehicle> {
-  const html = await fetchHtml('https://www.carbarn.ug/cars');
+async function pickCarbarnPage(page: number, options: { recentStockNos?: Set<string> } = {}): Promise<BeforwardVehicle> {
+  const html = await fetchHtml(`https://www.carbarn.ug/cars${page > 1 ? `?page=${page}` : ""}`);
   let fallback: BeforwardVehicle | null = null;
   for (const vehicle of parseCarbarnEmbeddedVehicles(html)) {
     if (hasRecentCarmarketStock(vehicle.stockNo, options.recentStockNos)) continue;
@@ -313,12 +315,14 @@ async function pickCarbarnVehicle(options: { recentStockNos?: Set<string> } = {}
         const image = normalizeUrl(String(item?.image ?? '').trim());
         if (!url || !image) continue;
         const embeddedImages = extractCarbarnEmbeddedImages(html, String(item?.name ?? '').trim());
-        const priceUgx = Number(item?.offers?.price);
+        const amount = Number(item?.offers?.price);
+        const currency = String(item?.offers?.priceCurrency ?? '').toUpperCase();
+        if (!Number.isFinite(amount) || amount <= 0 || !['USD', 'UGX'].includes(currency)) continue;
         const vehicle = {
           title: title.trim() || 'Carbarn vehicle',
           stockNo: `CARBARN-${stockNo}`,
-          priceUsd: item?.offers?.price ? undefined : undefined,
-          priceUgx: Number.isFinite(priceUgx) ? priceUgx : undefined,
+          priceUsd: currency === 'USD' ? String(amount) : undefined,
+          priceUgx: currency === 'UGX' ? amount : undefined,
           source: 'Carbarn Uganda',
           url,
           images: embeddedImages.length ? embeddedImages.slice(0, 10) : [image],
@@ -340,68 +344,69 @@ async function pickCarbarnVehicle(options: { recentStockNos?: Set<string> } = {}
   throw new Error('No usable Carbarn vehicle listing found');
 }
 
+async function pickCarbarnVehicle(options: { recentStockNos?: Set<string> } = {}): Promise<BeforwardVehicle> {
+  const pages = await Promise.allSettled([1, 2, 3, 4].map(page => pickCarbarnPage(page, options)));
+  const vehicles = pages.flatMap(page => page.status === 'fulfilled' ? [page.value] : [])
+    .filter(vehicle => Boolean(vehicle.priceUgx || vehicle.priceUsd));
+  if (!vehicles.length) throw new Error('No unseen priced vehicle in the recent Carbarn pages');
+  const rate = await getUsdUgxRate().then(data => data.rate).catch(() => 0);
+  return vehicles.find(vehicle => isHighValueCarmarketVehicle({
+    priceUgx: vehicle.priceUgx || Number(vehicle.priceUsd ?? '') * rate,
+  })) ?? vehicles[0];
+}
+
 async function fetchMileleVehicle(url: string): Promise<BeforwardVehicle> {
   const vehicleUrl = normalizeUrl(url);
   const html = await fetchHtml(vehicleUrl);
   const $ = cheerio.load(html);
+  const currentPath = new URL(vehicleUrl).pathname.startsWith('/vehicle/');
+  const heading = $('h1').first().text().trim();
+  if (currentPath && !heading) throw new Error('Milele listing unavailable');
   const title = decodeHtmlText(
-    $('.stm-listing-single-price-title h1').first().text() ||
-      $('h1').first().text() ||
-      $('title').text().replace(/\s*-\s*Milele Motors.*$/i, '') ||
-      'Milele vehicle',
+    $('.stm-listing-single-price-title h1').first().text() || heading ||
+      $('title').text().replace(/\s*-\s*Milele Motors.*$/i, '') || 'Milele vehicle',
   );
-  const images = unique(
-    [
-      ...Array.from(html.matchAll(/data-src-img=["']([^"']+?\.(?:jpg|jpeg|png|webp)(?:\?[^"']*)?)["']/gi)).map(
-        match => match[1],
-      ),
-      ...Array.from(html.matchAll(/https?:\/\/milele\.com\/wp-content\/uploads\/[^"'\s<>]+?\.(?:jpg|jpeg|png|webp)/gi)).map(
-        match => match[0],
-      ),
-    ].map(url => normalizeUrl(url)),
-  ).slice(0, 10);
+  const priceText = $('.stm-listing-single-price-title,.vehicle-price,[itemprop="price"]')
+    .first().text().match(/(?:USD|\$)\s*[1-9][\d,]+/i)?.[0]
+    ?? (!currentPath && !/PRICE\s+AS\s+REQUEST/i.test(html) ? $('body').text().match(/\$\s*[1-9][\d,]+/)?.[0] : undefined);
+  if (!priceText) throw new Error('Milele listing has no published USD price');
+  const gallery = Array.from(html.matchAll(/data-src-img=["']([^"']+?\.(?:jpg|jpeg|png|webp)(?:\?[^"']*)?)["']/gi), match => match[1]);
+  const legacyImages = currentPath ? [] : Array.from(
+    html.matchAll(/https?:\/\/milele\.com\/wp-content\/uploads\/[^"'\s<>]+?\.(?:jpg|jpeg|png|webp)/gi),
+    match => match[0],
+  );
+  const images = unique([...gallery, ...legacyImages].map(value => absoluteUrl(value, vehicleUrl))).slice(0, 10);
   if (!images.length) throw new Error('No Milele vehicle gallery images found');
   const slug = vehicleUrl.replace(/\/+$/, '').split('/').pop() || crypto.randomUUID();
-  const priceText = /PRICE\s+AS\s+REQUEST/i.test(html) ? undefined : $('body').text().match(/\$\s*[\d,]+/)?.[0];
   return {
     title,
     stockNo: `MILELE-${slug.toUpperCase().replace(/[^A-Z0-9]+/g, '-').slice(0, 42)}`,
-    priceUsd: priceText?.replace(/[^\d.]/g, ''),
+    priceUsd: priceText.replace(/[^\d.]/g, ''),
     priceUgx: estimateUgxFromUsd(priceText),
     source: 'Milele',
     url: vehicleUrl,
     images,
     description: extractVehicleDescription(html, 'Milele'),
-    summary: {},
+    summary: { year: title.match(/\b(?:MY\s*)?((?:19|20)\d{2})\b/i)?.[1] ?? '' },
   };
 }
 
 async function pickMileleVehicle(options: { recentStockNos?: Set<string> } = {}): Promise<BeforwardVehicle> {
   const html = await fetchHtml('https://milele.com/inventory/');
-  const links = unique(
-    Array.from(html.matchAll(/https:\/\/milele\.com\/listings\/[^"'\s<>]+?\//gi)).map(match => match[0]),
-  );
-  const preferred = [
-    ...links.filter(link => /\/rhd-/i.test(link)),
-    ...links.filter(link => !/\/rhd-/i.test(link) && /toyota|lexus|nissan|mercedes|mitsubishi|suzuki/i.test(link)),
-    ...links,
-  ];
-  let fallback: BeforwardVehicle | null = null;
-  for (const link of unique(preferred)) {
-    const stockKey = `MILELE-${link.replace(/\/+$/, '').split('/').pop()?.toUpperCase().replace(/[^A-Z0-9]+/g, '-').slice(0, 42)}`;
-    if (hasRecentCarmarketStock(stockKey, options.recentStockNos)) continue;
-    try {
-      const vehicle = await fetchMileleVehicle(link);
-      if (vehicle.images.length > 0 && isEligibleCarmarketVehicle(vehicle)) {
-        if (isHighValueCarmarketVehicle(vehicle)) return vehicle;
-        fallback ??= vehicle;
-      }
-    } catch {
-      // Try the next Milele listing.
-    }
-  }
-  if (fallback) return fallback;
-  throw new Error('No usable Milele vehicle listing found');
+  const $ = cheerio.load(html);
+  const links = unique($('a[href]').map((_, element) => absoluteUrl($(element).attr('href') || '', 'https://milele.com')).get())
+    .filter(link => /^https:\/\/milele\.com\/(?:listings|vehicle)\/[a-z\d-]+\/?$/i.test(link));
+  const eligible = links.filter(link => {
+    const slug = link.replace(/\/+$/, '').split('/').pop() ?? '';
+    return isPreferredCarmarketModel(slug.replace(/-/g, ' ')) &&
+      !hasRecentCarmarketStock(`MILELE-${slug.toUpperCase().replace(/[^A-Z0-9]+/g, '-').slice(0, 42)}`, options.recentStockNos);
+  });
+  const ordered = [...eligible.filter(link => /\/rhd-/i.test(link)), ...eligible.filter(link => !/\/rhd-/i.test(link))];
+  const vehicles = (await Promise.allSettled(ordered.slice(0, 8).map(fetchMileleVehicle)))
+    .flatMap(result => result.status === 'fulfilled' && isEligibleCarmarketVehicle(result.value) ? [result.value] : []);
+  const vehicle = vehicles.find(isHighValueCarmarketVehicle) ?? vehicles[0];
+  if (!vehicle) throw new Error('No unseen priced Milele vehicle with a verified gallery');
+  return vehicle;
 }
 
 /**
@@ -429,7 +434,7 @@ export async function fetchCarmarketAppVehicle(url: string): Promise<BeforwardVe
     : /https:\/\/[^\s"'<>]+\/vehicles\/[^\s"'<>]+\/\d+\.(?:jpg|jpeg|png|webp)/gi;
   const images = unique(Array.from(html.matchAll(imagePattern), match => match[0].replace(/&amp;/g, '&'))).slice(0, 10);
   if (!images.length) throw new Error('CarMarketplace listing has no usable gallery');
-  const year = bodyText.match(/\b(?:19|20)\d{2}\b/)?.[0] || title.match(/\b(?:19|20)\d{2}\b/)?.[0] || '';
+  const year = title.match(/\b(?:19|20)\d{2}\b/)?.[0] || bodyText.match(/\b(?:19|20)\d{2}\b/)?.[0] || '';
   const { priceUsd, priceUgx } = extractCarmarketListingPrice(bodyText);
   const mileage = bodyText.match(/([\d,]+)\s*mi\b/i)?.[1]?.replace(/,/g, '') || '';
   return {
@@ -446,32 +451,77 @@ export async function fetchCarmarketAppVehicle(url: string): Promise<BeforwardVe
 }
 
 async function pickCarmarketAppVehicle(options: { recentStockNos?: Set<string> } = {}): Promise<BeforwardVehicle> {
-  const html = await fetchHtml(`${CARMARKET_APP_URL}/homepage`);
-  const $ = cheerio.load(html);
-  const links = unique(
-    $('a[href*="/vehicle-detail?id="]')
-      .toArray()
-      .map(element => absoluteUrl($(element).attr('href') || '', CARMARKET_APP_URL)),
-  );
-  if (!links.length) throw new Error('No public CarMarketplace listings found');
-  const start = Math.floor(Math.random() * links.length);
-  const ordered = links.slice(start).concat(links.slice(0, start));
+  const candidates = new Map<string, ReturnType<typeof getCarmarketAppListingCandidates>[number]>();
+  const seenCursors = new Set<string>();
+  let cursor = '';
+  for (let page = 0; page < 4; page += 1) {
+    try {
+      const response = await axios.get(`${CARMARKET_APP_URL}/api/listings`, {
+        timeout: 9000,
+        params: cursor ? { cursor } : undefined,
+        headers: { 'User-Agent': USER_AGENT },
+      });
+      const { cars, cursor: next } = response.data ?? {};
+      if (!Array.isArray(cars)) break;
+      for (const candidate of getCarmarketAppListingCandidates(cars, options.recentStockNos)) {
+        candidates.set(candidate.id, candidate);
+      }
+      if (candidates.size >= 12 || typeof next !== 'string' || !next || seenCursors.has(next)) break;
+      seenCursors.add(next);
+      cursor = next;
+    } catch {
+      break;
+    }
+  }
+
+  const links = [...candidates.keys()].map(id => `${CARMARKET_APP_URL}/vehicle-detail?id=${encodeURIComponent(id)}`);
+  if (!links.length) {
+    // The marketplace homepages can still supply listings when their public feed is unavailable.
+    const pages = await Promise.allSettled([fetchHtml(`${CARMARKET_APP_URL}/homepage`), fetchHtml(CARMARKET_PUBLIC_URL)]);
+    for (const page of pages) {
+      if (page.status !== 'fulfilled') continue;
+      const $ = cheerio.load(page.value);
+      $('a[href*="/vehicle-detail?id="]').each((_, element) => {
+        const link = absoluteUrl($(element).attr('href') || '', CARMARKET_APP_URL);
+        if (!link || new URL(link).origin !== new URL(CARMARKET_APP_URL).origin) return;
+        const id = new URL(link).searchParams.get('id')?.trim();
+        if (id && !hasRecentCarmarketStock('CARMARKET-' + id, options.recentStockNos)) links.push(link);
+      });
+    }
+  }
+  if (!links.length) throw new Error('No unseen public CarMarketplace listings found');
+
   const errors: string[] = [];
   let fallback: BeforwardVehicle | null = null;
+  let exchangeRate: number | undefined;
+  if (candidates.size) exchangeRate = await getUsdUgxRate().then(data => data.rate).catch(() => undefined);
+  const knownValue = (url: string) => {
+    const candidate = candidates.get(new URL(url).searchParams.get('id') ?? '');
+    return candidate?.priceUgx || (exchangeRate ? Number(candidate?.priceUsd || 0) * exchangeRate : 0);
+  };
+  const ordered = unique(links).sort((a, b) => Number(knownValue(b) >= CARMARKET_HIGH_VALUE_MIN_UGX) -
+    Number(knownValue(a) >= CARMARKET_HIGH_VALUE_MIN_UGX));
   for (const link of ordered.slice(0, 12)) {
     try {
       const vehicle = await fetchCarmarketAppVehicle(link);
       if (hasRecentCarmarketStock(vehicle.stockNo, options.recentStockNos)) continue;
-      if (isEligibleCarmarketVehicle(vehicle)) {
-        if (isHighValueCarmarketVehicle(vehicle)) return vehicle;
-        fallback ??= vehicle;
+      const candidate = candidates.get(new URL(link).searchParams.get('id') ?? '');
+      if (candidate) {
+        vehicle.summary.year = candidate.year;
+        if (!vehicle.priceUgx && !vehicle.priceUsd) {
+          vehicle.priceUgx = candidate.priceUgx;
+          vehicle.priceUsd = candidate.priceUsd;
+        }
       }
+      if ((!vehicle.priceUgx && !vehicle.priceUsd) || !isEligibleCarmarketVehicle(vehicle)) continue;
+      if (isHighValueCarmarketVehicle({ priceUgx: vehicle.priceUgx ?? (exchangeRate ? Number(vehicle.priceUsd) * exchangeRate : undefined) })) return vehicle;
+      fallback ??= vehicle;
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));
     }
   }
   if (fallback) return fallback;
-  throw new Error(`No eligible CarMarketplace listing found: ${errors.join('; ')}`);
+  throw new Error(['No eligible CarMarketplace listing found', ...errors].join('; '));
 }
 
 export async function pickBeforwardVehicle(options: {
