@@ -151,7 +151,7 @@ export function HeyGenVideoLoop() {
                 }))} />
             ))}
           </View>
-          {!server.platforms?.length && <Text style={styles.note}>Connect a channel in Social Integrations to publish.</Text>}
+          {!server.platforms?.length && <Text style={styles.note}>Drafts are available while Dotti verifies your publishing accounts.</Text>}
           <Text style={styles.note}>TikTok videos go through creator review in Social Integrations.</Text>
           <View style={styles.row}>
             <DMButton size="compact" title="Save settings" disabled={working} onPress={() => perform(async () => { await save(); })} />

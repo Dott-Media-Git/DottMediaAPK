@@ -90,6 +90,12 @@ async function markFailed(row: VideoLoopRow, error: string) {
 }
 
 export async function videoLoopTargets(userId: string) {
+  let approved: Partial<Record<VideoLoopPlatform, string>>;
+  try {
+    approved = JSON.parse(process.env.HEYGEN_VIDEO_DESTINATIONS || '{}') ?? {};
+  } catch {
+    return {};
+  }
   const accounts = (await store.getSocialAccounts(userId))?.socialAccounts ?? {};
   const targets: Partial<Record<VideoLoopPlatform, { id: string; label?: string }>> = {};
   for (const platform of videoLoopPlatforms) {
@@ -101,7 +107,7 @@ export async function videoLoopTargets(userId: string) {
     if (!account?.accessToken) continue;
     const id = channel === 'facebook' ? account.pageId : channel === 'linkedin' ? account.urn : account.accountId;
     const label = account.username ? `@${account.username.replace(/^@/, '')}` : account.pageName || account.displayName || account.name;
-    if (id) targets[platform] = { id, label };
+    if (id && approved[platform] === id) targets[platform] = { id, label };
   }
   return targets;
 }

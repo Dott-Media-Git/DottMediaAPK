@@ -11,6 +11,7 @@ process.env.SUPABASE_URL = 'https://storage.example.test';
 process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-storage-key';
 process.env.HEYGEN_VIDEO_OWNER_ID = 'test-dotti-owner';
 process.env.HEYGEN_API_KEY = 'test-heygen-key';
+process.env.HEYGEN_VIDEO_DESTINATIONS = JSON.stringify({ instagram_reels: 'test-ig-account' });
 
 const settings = videoLoopSettings.parse({
   brief: 'Write a Dotti AI advert about turning customer messages into follow-ups.',
@@ -131,7 +132,7 @@ test('concurrent workers submit one video and queue it once after HeyGen complet
   assert.ok(calls.includes('writer.example.test'));
 
   accountId = 'another-instagram-account';
-  await assert.rejects(saveVideoLoopSettings(owner, settings), /selected account changed/);
+  await assert.rejects(saveVideoLoopSettings(owner, settings), /connected channels/);
   const paused = await saveVideoLoopSettings(owner, { ...settings, enabled: false });
   assert.equal(paused.settings.enabled, false);
   assert.equal(paused.destinationIds?.instagram_reels, 'test-ig-account');
