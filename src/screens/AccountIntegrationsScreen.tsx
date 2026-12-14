@@ -980,7 +980,9 @@ export const AccountIntegrationsScreen: React.FC = () => {
               ? youtubeConnected
               : platform === 'tiktok'
                 ? tiktokConnected
-                : Boolean(socialStatus?.[manualPlatform] || isManualConnected(manualPlatform));
+                : manualPlatform === 'threads'
+                  ? Boolean(socialStatus?.threads ?? isManualConnected(manualPlatform))
+                  : Boolean(socialStatus?.[manualPlatform] || isManualConnected(manualPlatform));
           const isExpanded = expandedPlatform === platform;
           const missing =
             platform === 'youtube'
