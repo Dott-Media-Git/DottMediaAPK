@@ -13,6 +13,7 @@ const replyAI = new OpenAI({ apiKey: config.assistantAI.apiKey, baseURL: config.
 const privateEmail = /[\w.+%-]+@[\w.-]+\.[a-z]{2,}/gi;
 const privatePhone = /(?:\+?\d[\d ()-]{6,}\d)/g;
 let polling = false;
+let loggedReady = false;
 
 type InstagramComment = { id: string; text?: string; timestamp?: string; from?: { id?: string; username?: string } };
 type InstagramPost = { id: string; caption?: string };
@@ -61,10 +62,10 @@ export function readDottiInstagramReply(content: string) {
 export async function generateDottiInstagramCommentReply(comment: string, caption: string) {
   const nvidia = config.assistantAI.provider === 'nvidia';
   const completion = await replyAI.chat.completions.create({
-    model: nvidia ? 'minimaxai/minimax-m3.1-flash' : config.assistantAI.model,
-    ...(nvidia ? { chat_template_kwargs: { thinking_mode: 'disabled' } } : {}),
+    model: nvidia ? 'nvidia/nemotron-3.5-lightning-30b-a3b' : config.assistantAI.model,
+    ...(nvidia ? { reasoning_effort: 'low' as const, chat_template_kwargs: { enable_thinking: false } } : {}),
     temperature: 0.4,
-    max_tokens: 300,
+    max_tokens: 600,
     messages: dottiInstagramCommentPrompt(comment, caption),
   }, { timeout: 25000, maxRetries: 0 });
   return readDottiInstagramReply(completion.choices[0]?.message.content ?? '');
@@ -98,6 +99,10 @@ export async function pollDottiInstagramComments() {
     for (const post of posts) {
       if (!/^\d+$/.test(post.id)) continue;
       const { data: comments = [] } = await graph<{ data?: InstagramComment[] }>(`${post.id}/comments?fields=id,text,from,timestamp&limit=20`);
+      if (!loggedReady) {
+        console.info('[dotti-ig-comments] monitoring new comments', { username: DOTTI_INSTAGRAM_USERNAME });
+        loggedReady = true;
+      }
       for (const comment of comments) {
         if (!isNewDottiInstagramComment(comment, settings.since)) continue;
         const id = `instagram_comment_${comment.id}`;
