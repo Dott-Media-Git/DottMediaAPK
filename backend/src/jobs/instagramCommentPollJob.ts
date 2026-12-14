@@ -12,6 +12,7 @@ import {
 import { getPollSocialAccounts } from '../services/pollSocialAccountResolver';
 import { supabaseFallbackService } from '../services/supabaseFallbackService';
 import { pickFallbackReply } from '../services/fallbackReplyLibrary';
+import { pollDottiInstagramComments, routesToDottiInstagramCommentPoller } from '../services/dottiInstagramCommentService';
 
 const GRAPH_VERSION = process.env.META_GRAPH_VERSION ?? 'v19.0';
 const enabled = process.env.IG_COMMENT_POLL_ENABLED !== 'false';
@@ -269,7 +270,17 @@ const loadClientTargets = async (): Promise<PollTarget[]> => {
 };
 
 export const pollInstagramCommentsOnce = async () => {
-  const targets = await loadClientTargets();
+  // Start the Dotti worker independently of legacy Firestore lookups.
+  const dottiPoll = pollDottiInstagramComments();
+  try {
+    await pollClientInstagramComments();
+  } finally {
+    await dottiPoll;
+  }
+};
+
+const pollClientInstagramComments = async () => {
+  const targets = (await loadClientTargets()).filter(target => !routesToDottiInstagramCommentPoller(target.igBusinessId));
   if (!targets.length) {
     console.warn('[ig-comment-poll] missing IG credentials; polling skipped');
     return;

@@ -3,8 +3,8 @@ import { z } from 'zod';
 import type { SocialAccounts } from '../packages/services/socialPostingService.js';
 import { selectConfiguredMedia } from './configuredMediaSelection.js';
 
-const DOTTI_INSTAGRAM_ID = '17841448754415534';
-const DOTTI_INSTAGRAM_USERNAME = 'dotti.ai';
+export const DOTTI_INSTAGRAM_ID = '17841448754415534';
+export const DOTTI_INSTAGRAM_USERNAME = 'dotti.ai';
 const manifestSchema = z.object({
   items: z.array(z.object({
     filename: z.string().regex(/^[a-z0-9][a-z0-9-]{0,100}\.mp4$/),
@@ -52,7 +52,7 @@ export function selectDottiLibraryReel(
   return { videoUrl: selected.url, nextCursor: selected.nextCursor, title: source?.title, caption: source?.caption };
 }
 
-export async function verifyDottiReelAccount(): Promise<NonNullable<SocialAccounts['instagram']>> {
+export async function verifyDottiInstagramAccount(): Promise<NonNullable<SocialAccounts['instagram']>> {
   const requestedVersion = process.env.META_GRAPH_VERSION ?? '';
   const graphVersion = /^v\d+\.\d+$/.test(requestedVersion) ? requestedVersion : 'v23.0';
   const credentials = new Set([
@@ -70,5 +70,5 @@ export async function verifyDottiReelAccount(): Promise<NonNullable<SocialAccoun
       return { accountId: DOTTI_INSTAGRAM_ID, username: DOTTI_INSTAGRAM_USERNAME, accessToken, graphVersion };
     }
   }
-  throw new Error('Dotti could not verify its Instagram Reel destination.');
+  throw new Error('Dotti could not verify its Instagram account.');
 }

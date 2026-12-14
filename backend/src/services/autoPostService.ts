@@ -38,7 +38,7 @@ import { carMarketAdsOwnerId } from './carMarketAdsAccount.js';
 import { hasTwitterCredentials, twitterOAuthConfig } from './twitterOAuthService.js';
 import { pickCarmarketWalkaround, prepareCarmarketWalkaround } from './carmarketWalkaroundService.js';
 import { consumeUsageBatch, isFirestoreResourceExhausted, resolveBillingScope } from './billing/billingService.js';
-import { getDottiReelLibrary, selectDottiLibraryReel, usesDottiReelLibrary, verifyDottiReelAccount } from './dottiReelLibraryService.js';
+import { getDottiReelLibrary, selectDottiLibraryReel, usesDottiReelLibrary, verifyDottiInstagramAccount } from './dottiReelLibraryService.js';
 import {
   buildCarmarketVehicleCaption,
   getCarmarketSourceKey,
@@ -4886,7 +4886,7 @@ export class AutoPostService {
     // The Dotti login's normal channel bindings can point to another brand.
     // This existing Reel rotation uses only the verified Dotti Instagram identity.
     const credentials: SocialAccounts = dottiReelLibrary
-      ? { instagram: await verifyDottiReelAccount() }
+      ? { instagram: await verifyDottiInstagramAccount() }
       : await this.resolveCredentials(userId);
     const isCarmarketReel = (platform: string) => userId === carMarketAdsOwnerId && platform === 'instagram_reels';
     const canPublish = (platform: string) => this.hasCredentialsForPlatform(platform, credentials)

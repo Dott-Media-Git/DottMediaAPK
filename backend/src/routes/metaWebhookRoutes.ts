@@ -36,6 +36,7 @@ import { verifyMetaWebhookSignature } from '../utils/metaWebhookSignature';
 import { isInMessengerReplyWindow, storeFacebookPageEvents, type FacebookPageMessage } from '../services/facebookPageWebhook';
 import { replyWithDeadline } from '../services/replyWithDeadline';
 import { isCarmarketOwner } from '../services/carmarketDmReply';
+import { routesToDottiInstagramCommentPoller } from '../services/dottiInstagramCommentService';
 
 const router = Router();
 const verifyToken = process.env.META_VERIFY_TOKEN ?? process.env.VERIFY_TOKEN;
@@ -562,6 +563,7 @@ router.post('/meta/webhook', async (req, res) => {
       for (const change of entry.changes ?? []) {
         // Instagram comments
         if (change.field === 'comments' && body.object === 'instagram') {
+          if (routesToDottiInstagramCommentPoller(entryId) || routesToDottiInstagramCommentPoller(instagramContext?.accountId)) continue;
           // These Instagram Login comments are claimed by the durable poller.
           // Do not let the legacy Facebook Login webhook also reply to them.
           if (['ouwaugr76lhdQ6IJbTuoCK9yMV93', 'tCE1FQ1cOFgdupOXP23mPUMQRAz1'].includes(instagramContext?.userId ?? '') ||

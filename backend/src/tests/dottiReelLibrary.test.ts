@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseDottiLibrary, selectDottiLibraryReel, usesDottiReelLibrary, verifyDottiReelAccount } from '../services/dottiReelLibraryService';
+import { parseDottiLibrary, selectDottiLibraryReel, usesDottiReelLibrary, verifyDottiInstagramAccount } from '../services/dottiReelLibraryService';
 
 test('only the main Dotti profile uses the verified Reel library', t => {
   const previous = process.env.DOTTI_REEL_LIBRARY;
@@ -46,5 +46,5 @@ test('does not use a valid token if Instagram identifies it as another account',
   process.env.DOTT_MAIN_INSTAGRAM_ACCESS_TOKEN = 'fixture-token';
   delete process.env.DOTT_MAIN_FACEBOOK_PAGE_TOKEN;
   t.mock.method(globalThis, 'fetch', async () => Response.json({ id: '17841448754415534', username: 'aux_wellness_hub' }));
-  await assert.rejects(verifyDottiReelAccount(), /could not verify/);
+  await assert.rejects(verifyDottiInstagramAccount(), /could not verify/);
 });
