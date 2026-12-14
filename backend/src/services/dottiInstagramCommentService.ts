@@ -66,7 +66,7 @@ export async function generateDottiInstagramCommentReply(comment: string, captio
     temperature: 0.4,
     max_tokens: 300,
     messages: dottiInstagramCommentPrompt(comment, caption),
-  }, { timeout: 9000, maxRetries: 0 });
+  }, { timeout: 25000, maxRetries: 0 });
   return readDottiInstagramReply(completion.choices[0]?.message.content ?? '');
 }
 
