@@ -7,6 +7,8 @@ import { getPollSocialAccounts } from '../services/pollSocialAccountResolver';
 import { supabaseFallbackService } from '../services/supabaseFallbackService';
 import { optedInAfter, replyIsAfterOptIn } from '../services/threadsReplyEligibility';
 import { pickFallbackReply } from '../services/fallbackReplyLibrary';
+import { DOTT_ENERGY_OWNER_ID, DOTT_ENERGY_THREADS_ID, DOTT_ENERGY_HANDLE, dottEnergyRepliesSince } from '../services/dottEnergyReplyScope';
+import { generateDottEnergyReply } from '../services/dottEnergyReplyService';
 
 const GRAPH_VERSION = process.env.THREADS_GRAPH_VERSION ?? 'v1.0';
 const GRAPH_BASE_URL = process.env.THREADS_GRAPH_BASE_URL ?? 'https://graph.threads.net';
@@ -203,10 +205,12 @@ export const processReply = async (reply: ReplyItem, threadId: string, target: P
   if (!reserved) return;
 
   try {
+    const energy = target.userId === DOTT_ENERGY_OWNER_ID && target.accountId === DOTT_ENERGY_THREADS_ID &&
+      target.username?.toLowerCase() === DOTT_ENERGY_HANDLE && dottEnergyRepliesSince();
     const fallback = target.userId === 'ouwaugr76lhdQ6IJbTuoCK9yMV93'
       ? pickFallbackReply({ channel: 'threads', kind: 'comment', profile: 'ngogo' })
       : 'Thank you for your comment! We appreciate your interest.';
-    const response = await canCheckAiUsage(target.userId)
+    const response = energy ? await generateDottEnergyReply(reserved.text, 'comment') : await canCheckAiUsage(target.userId)
       ? await generateReply(reserved.text, 'threads', target.userId, 'comment',
           { accountId: target.accountId, username: target.username }, { neutralUnknown: true })
       : fallback;
@@ -218,12 +222,16 @@ export const processReply = async (reply: ReplyItem, threadId: string, target: P
         return;
       }
     }
+    if (!response) {
+      if ('storageId' in reserved && reserved.storageId) await supabaseFallbackService.updateInboundMessage(reserved.storageId, { status: 'skipped' });
+      return;
+    }
     await replyToThreadsComment(reserved.replyId, response, {
       accountId: target.accountId,
       accessToken: target.accessToken,
     });
     if (reserved.docRef) await upsertReplyStatus(reserved.docRef, 'sent');
-    else if ('storageId' in reserved && reserved.storageId) await supabaseFallbackService.updateInboundMessage(reserved.storageId, { status: 'sent' });
+    else if ('storageId' in reserved && reserved.storageId) await supabaseFallbackService.updateInboundMessage(reserved.storageId, { status: 'sent', reply: response });
   } catch (error) {
     if (reserved.docRef) await upsertReplyStatus(reserved.docRef, 'failed', (error as Error).message);
     else if ('storageId' in reserved && reserved.storageId) await supabaseFallbackService.updateInboundMessage(reserved.storageId, { status: 'failed', error: 'Reply failed' });
@@ -248,6 +256,8 @@ const loadClientTargets = async (): Promise<PollTarget[]> => {
         const payload = setting?.payload as { enabled?: boolean } | undefined;
         if (payload?.enabled === false) return;
         const since = typeof setting?.received_at === 'string' ? setting.received_at : '';
+        if (userId === DOTT_ENERGY_OWNER_ID && dottEnergyRepliesSince() &&
+            (!optedInAfter(setting) || threads.accountId !== DOTT_ENERGY_THREADS_ID || threads.username?.toLowerCase() !== DOTT_ENERGY_HANDLE)) return;
         targets.push({
           userId,
           accountId: threads.accountId,

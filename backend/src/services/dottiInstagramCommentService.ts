@@ -36,7 +36,7 @@ export function isNewDottiInstagramComment(comment: InstagramComment, since: num
     time >= Math.max(since, now - DAY_MS) && time <= now + 60_000;
 }
 
-function removeContactDetails(text: string) {
+export function removeContactDetails(text: string) {
   return text.replace(privateEmail, '[email removed]').replace(privatePhone, '[number removed]');
 }
 
@@ -50,25 +50,29 @@ export function dottiInstagramCommentPrompt(comment: string, caption: string) {
   ];
 }
 
-export function readDottiInstagramReply(content: string) {
+export function readDottiInstagramReply(content: string, allowedSite: string | null = SITE) {
   const { reply } = outputSchema.parse(JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '')));
   if (!reply) return null;
   const urls = reply.match(/(?:https?:\/\/|www\.)[^\s<>]+/gi) ?? [];
-  if (urls.some(url => url.replace(/[.,!?)]*$/, '') !== SITE) || removeContactDetails(reply) !== reply ||
+  if (urls.some(url => url.replace(/[.,!?)]*$/, '') !== allowedSite) || removeContactDetails(reply) !== reply ||
       /[<>]|(?:^|\s)@[\w.]/.test(reply) || /\b(?:free trial|guaranteed)\b/i.test(reply)) return null;
   return reply;
 }
 
 export async function generateDottiInstagramCommentReply(comment: string, caption: string) {
+  return generateContextualSocialReply(dottiInstagramCommentPrompt(comment, caption));
+}
+
+export async function generateContextualSocialReply(messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[], allowedSite: string | null = SITE) {
   const nvidia = config.assistantAI.provider === 'nvidia';
   const completion = await replyAI.chat.completions.create({
     model: nvidia ? 'nvidia/nemotron-3.5-lightning-30b-a3b' : config.assistantAI.model,
     ...(nvidia ? { reasoning_effort: 'low' as const, chat_template_kwargs: { enable_thinking: false } } : {}),
     temperature: 0.4,
     max_tokens: 600,
-    messages: dottiInstagramCommentPrompt(comment, caption),
+    messages,
   }, { timeout: 25000, maxRetries: 0 });
-  return readDottiInstagramReply(completion.choices[0]?.message.content ?? '');
+  return readDottiInstagramReply(completion.choices[0]?.message.content ?? '', allowedSite);
 }
 
 class CommentGraphError extends Error {

@@ -37,6 +37,8 @@ import { isInMessengerReplyWindow, storeFacebookPageEvents, type FacebookPageMes
 import { replyWithDeadline } from '../services/replyWithDeadline';
 import { isCarmarketOwner } from '../services/carmarketDmReply';
 import { routesToDottiInstagramCommentPoller } from '../services/dottiInstagramCommentService';
+import { DOTT_ENERGY_OWNER_ID, DOTT_ENERGY_INSTAGRAM_ID, DOTT_ENERGY_PAGE_ID, dottEnergyRepliesSince } from '../services/dottEnergyReplyScope';
+import { replyToDottEnergyPageComment } from '../services/dottEnergyReplyService';
 
 const router = Router();
 const verifyToken = process.env.META_VERIFY_TOKEN ?? process.env.VERIFY_TOKEN;
@@ -67,7 +69,8 @@ async function replyToOptedInPageMessage(event: FacebookPageMessage) {
     const generated = generateDirectMessageReply(event.message, 'facebook', event.ownerId, { pageId: event.pageId }, {
       senderId: event.senderId, storageId: event.id,
     });
-    const reply = isCarmarketOwner(event.ownerId) ? await generated : await replyWithDeadline(generated, fallback, 4000);
+    const reply = isCarmarketOwner(event.ownerId) || event.ownerId === DOTT_ENERGY_OWNER_ID
+      ? await generated : await replyWithDeadline(generated, fallback, 4000);
     const binding = await supabaseFallbackService.findFacebookPageBinding(event.pageId);
     if (!binding?.messengerAutoReplySince || binding.userId !== event.ownerId ||
       event.timestamp < binding.messengerAutoReplySince || !isInMessengerReplyWindow(event.timestamp)) return;
@@ -522,7 +525,8 @@ router.post('/meta/webhook', async (req, res) => {
       }
       if (!Array.isArray(body.entry)) return res.sendStatus(400);
       try {
-          const eventOwners = new Map<string, { userId: string; messengerAutoReplySince?: number }>();
+        const eventOwners = new Map<string, { userId: string; messengerAutoReplySince?: number }>();
+        const afterStorage: Array<() => Promise<void>> = [];
         const newEntries: any[] = [];
         const existingEntries: any[] = [];
         for (const entry of body.entry) {
@@ -537,8 +541,21 @@ router.post('/meta/webhook', async (req, res) => {
           reserve: event => supabaseFallbackService.reserveInboundMessage(event),
             onNewMessage: async event => {
               const since = eventOwners.get(event.pageId)?.messengerAutoReplySince;
-              if (since && event.timestamp >= since) await replyToOptedInPageMessage(event);
+              if (!since || event.timestamp < since) return;
+              if (event.ownerId === DOTT_ENERGY_OWNER_ID && event.pageId === DOTT_ENERGY_PAGE_ID) {
+                afterStorage.push(() => replyToOptedInPageMessage(event));
+              } else {
+                await replyToOptedInPageMessage(event);
+              }
             },
+          onNewComment: async event => {
+            if (event.ownerId === DOTT_ENERGY_OWNER_ID && event.pageId === DOTT_ENERGY_PAGE_ID) {
+              afterStorage.push(() => replyToDottEnergyPageComment(event));
+            }
+          },
+        });
+        if (afterStorage.length) setImmediate(() => {
+          void Promise.allSettled(afterStorage.map(send => send()));
         });
         if (!existingEntries.length) return res.sendStatus(200);
         // Existing Page subscriptions retain their established processing path.
@@ -564,6 +581,7 @@ router.post('/meta/webhook', async (req, res) => {
         // Instagram comments
         if (change.field === 'comments' && body.object === 'instagram') {
           if (routesToDottiInstagramCommentPoller(entryId) || routesToDottiInstagramCommentPoller(instagramContext?.accountId)) continue;
+          if (dottEnergyRepliesSince() && [entryId, instagramContext?.accountId].includes(DOTT_ENERGY_INSTAGRAM_ID)) continue;
           // These Instagram Login comments are claimed by the durable poller.
           // Do not let the legacy Facebook Login webhook also reply to them.
           if (['ouwaugr76lhdQ6IJbTuoCK9yMV93', 'tCE1FQ1cOFgdupOXP23mPUMQRAz1'].includes(instagramContext?.userId ?? '') ||
@@ -629,6 +647,7 @@ router.post('/meta/webhook', async (req, res) => {
 
         // Instagram message events (changes payload)
         if (change.field === 'messages' && body.object === 'instagram') {
+          if (dottEnergyRepliesSince() && [entryId, instagramContext?.accountId].includes(DOTT_ENERGY_INSTAGRAM_ID)) continue;
           // Account inbox polling owns these DM replies and uses an
           // atomic message reservation; avoid a second independent sender.
           if (instagramContext?.userId === 'ouwaugr76lhdQ6IJbTuoCK9yMV93' || isCarmarketOwner(instagramContext?.userId)) continue;
@@ -771,7 +790,8 @@ router.post('/meta/webhook', async (req, res) => {
           const context = body.object === 'instagram' ? instagramContext : facebookContext;
           const carmarket = isCarmarketOwner(context?.userId);
           if (!carmarket) logEvent('DM event', { senderId, message, object: body.object });
-          if (body.object === 'instagram' && (context?.userId === 'ouwaugr76lhdQ6IJbTuoCK9yMV93' || carmarket)) continue;
+          if (body.object === 'instagram' && (context?.userId === 'ouwaugr76lhdQ6IJbTuoCK9yMV93' || carmarket ||
+              (dottEnergyRepliesSince() && [entryId, context?.accountId].includes(DOTT_ENERGY_INSTAGRAM_ID)))) continue;
           const ownId = body.object === 'instagram'
             ? (context?.accountId ?? igBusinessId)
             : (context?.pageId ?? pageId);

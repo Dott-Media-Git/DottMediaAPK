@@ -51,3 +51,24 @@ test('only a fresh, correctly addressed, newly stored DM can trigger a reply', a
   assert.deepEqual(replies, ['facebook_page_dm_page_fresh']);
   assert.equal(saved.has('facebook_page_dm_page_wrong-page'), false);
 });
+
+test('only a new visitor comment triggers its callback and supplies its timestamp', async () => {
+  const saved = new Set<string>();
+  const replies: number[] = [];
+  const now = Math.floor(Date.now() / 1000);
+  const change = (id: string, from = 'visitor', verb = 'add') => ({ field: 'feed', value: {
+    item: 'comment', comment_id: id, message: 'What size do I need?', from: { id: from }, verb, created_time: now,
+  } });
+  await storeFacebookPageEvents({ entry: [{ id: 'page', changes: [change('fresh'), change('fresh'),
+    change('self', 'page'), change('edit', 'visitor', 'edited')] }] }, {
+    findOwner: async () => 'owner',
+    reserve: async event => {
+      if (saved.has(event.id)) return false;
+      saved.add(event.id);
+      return true;
+    },
+    onNewComment: async event => { if (event.timestamp) replies.push(event.timestamp); },
+  });
+  assert.deepEqual(replies, [now * 1000]);
+  assert.deepEqual([...saved], ['facebook_page_comment_page_fresh']);
+});

@@ -13,6 +13,8 @@ import { getPollSocialAccounts } from '../services/pollSocialAccountResolver';
 import { supabaseFallbackService } from '../services/supabaseFallbackService';
 import { pickFallbackReply } from '../services/fallbackReplyLibrary';
 import { pollDottiInstagramComments, routesToDottiInstagramCommentPoller } from '../services/dottiInstagramCommentService';
+import { DOTT_ENERGY_OWNER_ID, DOTT_ENERGY_INSTAGRAM_ID, DOTT_ENERGY_HANDLE, dottEnergyRepliesSince } from '../services/dottEnergyReplyScope';
+import { replyToDottEnergyMetaComment } from '../services/dottEnergyReplyService';
 
 const GRAPH_VERSION = process.env.META_GRAPH_VERSION ?? 'v19.0';
 const enabled = process.env.IG_COMMENT_POLL_ENABLED !== 'false';
@@ -20,8 +22,9 @@ const scheduleExpression = process.env.IG_COMMENT_POLL_CRON ?? '*/1 * * * *';
 const mediaLimit = Math.max(Number(process.env.IG_COMMENT_MEDIA_LIMIT ?? 5), 1);
 const commentLimit = Math.max(Number(process.env.IG_COMMENT_LIMIT ?? 10), 1);
 const windowHours = Math.max(Number(process.env.IG_COMMENT_WINDOW_HOURS ?? 24), 1);
+let loggedEnergyCommentCheck = false;
 
-type MediaItem = { id: string; timestamp?: string };
+type MediaItem = { id: string; timestamp?: string; caption?: string };
 type CommentItem = { id: string; text?: string; timestamp?: string; from?: { id?: string; username?: string } };
 type PollTarget = { userId?: string; igBusinessId: string; accessToken: string; instagramLogin?: boolean };
 const NGOGO_USER_ID = 'ouwaugr76lhdQ6IJbTuoCK9yMV93';
@@ -75,11 +78,11 @@ const withinWindow = (timestamp?: string) => {
   return Date.now() - createdAt <= windowHours * 60 * 60 * 1000;
 };
 
-const fetchRecentMedia = async (igBusinessId: string, accessToken: string, instagramLogin = false) => {
+const fetchRecentMedia = async (igBusinessId: string, accessToken: string, instagramLogin = false, includeCaption = false) => {
   const url = instagramLogin ? `https://graph.instagram.com/${GRAPH_VERSION}/me/media` : `https://graph.facebook.com/${GRAPH_VERSION}/${igBusinessId}/media`;
   const response = await axios.get(url, {
     params: {
-      fields: 'id,timestamp',
+      fields: includeCaption ? 'id,timestamp,caption' : 'id,timestamp',
       limit: mediaLimit,
       access_token: accessToken,
     },
@@ -269,9 +272,43 @@ const loadClientTargets = async (): Promise<PollTarget[]> => {
   });
 };
 
+const pollDottEnergyInstagramComments = async () => {
+  const since = dottEnergyRepliesSince();
+  if (!since) return;
+  try {
+    const stored = await supabaseFallbackService.getSocialAccounts(DOTT_ENERGY_OWNER_ID, { includePrivate: true });
+    const account = stored?.socialAccounts?.instagram as { accountId?: string; accessToken?: string; username?: string } | undefined;
+    if (account?.accountId !== DOTT_ENERGY_INSTAGRAM_ID || !account.accessToken || account.username?.toLowerCase() !== DOTT_ENERGY_HANDLE) return;
+    const posts = await fetchRecentMedia(account.accountId, account.accessToken, false, true);
+    for (const post of posts) {
+      const comments = await fetchComments(post.id, account.accessToken);
+      if (!loggedEnergyCommentCheck) {
+        console.info('[dott-energy-replies] Instagram comments online');
+        loggedEnergyCommentCheck = true;
+      }
+      for (const comment of comments) {
+        const time = Date.parse(comment.timestamp ?? '');
+        const text = comment.text?.trim();
+        const senderId = comment.from?.id;
+        if (!comment.id || !text || !senderId || !Number.isFinite(time) || time < since || time > Date.now() + 60_000 ||
+            !withinWindow(comment.timestamp) || senderId === account.accountId || comment.from?.username?.toLowerCase() === DOTT_ENERGY_HANDLE) continue;
+        const storageId = `instagram_comment_${comment.id}`;
+        const reserved = await supabaseFallbackService.reserveInboundMessage({
+          id: storageId, channel: 'instagram', senderId, recipientId: DOTT_ENERGY_OWNER_ID, message: text, messageType: 'comment',
+          payload: { ownerId: DOTT_ENERGY_OWNER_ID, accountId: account.accountId, source: 'dott_energy_replies' },
+        });
+        if (reserved) await replyToDottEnergyMetaComment({ platform: 'instagram', commentId: comment.id,
+          storageId, text, caption: post.caption, accessToken: account.accessToken });
+      }
+    }
+  } catch (error) {
+    console.warn('[dott-energy-replies] Instagram comment check failed', { status: axios.isAxiosError(error) ? error.response?.status : undefined });
+  }
+};
+
 export const pollInstagramCommentsOnce = async () => {
   // Start the Dotti worker independently of legacy Firestore lookups.
-  const dottiPoll = pollDottiInstagramComments();
+  const dottiPoll = Promise.all([pollDottiInstagramComments(), pollDottEnergyInstagramComments()]);
   try {
     await pollClientInstagramComments();
   } finally {
@@ -280,7 +317,8 @@ export const pollInstagramCommentsOnce = async () => {
 };
 
 const pollClientInstagramComments = async () => {
-  const targets = (await loadClientTargets()).filter(target => !routesToDottiInstagramCommentPoller(target.igBusinessId));
+  const targets = (await loadClientTargets()).filter(target => !routesToDottiInstagramCommentPoller(target.igBusinessId) &&
+    !(dottEnergyRepliesSince() && target.igBusinessId === DOTT_ENERGY_INSTAGRAM_ID));
   if (!targets.length) {
     console.warn('[ig-comment-poll] missing IG credentials; polling skipped');
     return;

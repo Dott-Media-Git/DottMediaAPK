@@ -8,6 +8,8 @@ import { OPENAI_REPLY_TIMEOUT_MS } from '../utils/openaiTimeout.js';
 import { consumeUsage, consumeUsageForUserId, resolveBillingScope } from './billing/billingService.js';
 import { generateCarmarketDmReply, getCarmarketPublicListings, isCarmarketOwner, type DmHistory, type DmTurn } from './carmarketDmReply.js';
 import { supabaseFallbackService } from './supabaseFallbackService.js';
+import { DOTT_ENERGY_OWNER_ID, DOTT_ENERGY_INSTAGRAM_ID, DOTT_ENERGY_PAGE_ID, dottEnergyRepliesSince } from './dottEnergyReplyScope.js';
+import { generateDottEnergyReply } from './dottEnergyReplyService.js';
 
 const GRAPH_VERSION = 'v19.0';
 const SETTINGS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -176,6 +178,12 @@ export async function generateDirectMessageReply(
   identity: ReplyAccountIdentity,
   history: DmHistory,
 ) {
+  if (userId === DOTT_ENERGY_OWNER_ID && dottEnergyRepliesSince() &&
+      (platform === 'instagram' ? identity.accountId === DOTT_ENERGY_INSTAGRAM_ID : identity.pageId === DOTT_ENERGY_PAGE_ID)) {
+    const reply = await generateDottEnergyReply(message, 'message');
+    if (!reply) throw new Error('Dott Energy message did not need an automatic reply.');
+    return reply;
+  }
   if (!userId || !isCarmarketOwner(userId)) return generateReply(message, platform, userId, 'message', identity);
   const accountId = platform === 'facebook' ? identity.pageId : identity.accountId;
   const enabled = aiRepliesEnabled();

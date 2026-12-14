@@ -10,6 +10,7 @@ import {
   isCommentToDmTrigger,
 } from '../services/commentToDmService';
 import { getPollSocialAccounts } from '../services/pollSocialAccountResolver';
+import { DOTT_ENERGY_PAGE_ID, dottEnergyRepliesSince } from '../services/dottEnergyReplyScope';
 
 const GRAPH_VERSION = process.env.META_GRAPH_VERSION ?? 'v19.0';
 const enabled = process.env.FB_COMMENT_POLL_ENABLED !== 'false';
@@ -218,6 +219,7 @@ export const pollFacebookCommentsOnce = async () => {
   }
 
   for (const target of targets) {
+    if (target.pageId === DOTT_ENERGY_PAGE_ID && dottEnergyRepliesSince()) continue;
     try {
       const posts = await fetchRecentPosts(target.pageId, target.accessToken);
       for (const post of posts) {

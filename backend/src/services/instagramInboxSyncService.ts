@@ -2,6 +2,7 @@ import axios from 'axios';
 import admin from 'firebase-admin';
 import { firestore } from '../db/firestore';
 import { generateDirectMessageReply, replyToInstagramLoginMessage, replyToInstagramMessage } from './autoReplyService';
+import { DOTT_ENERGY_OWNER_ID, DOTT_ENERGY_INSTAGRAM_ID, DOTT_ENERGY_HANDLE, dottEnergyRepliesSince } from './dottEnergyReplyScope';
 import { isCarmarketOwner, recentInstagramTurns } from './carmarketDmReply';
 import { isOptOutText, recordOptOutIfRequested } from './outreachConsentService';
 import {
@@ -166,7 +167,11 @@ export async function syncInstagramInboxForUser(
   const existingIds = new Set(existingRows.map(row => String(row.id ?? '')));
   const shouldSendReplies = options.sendReplies !== false;
   const carmarket = isCarmarketOwner(userId);
-  const autoResponseEnabled = shouldSendReplies || carmarket
+  const energyOwner = userId === DOTT_ENERGY_OWNER_ID;
+  const energySince = energyOwner && account.accountId === DOTT_ENERGY_INSTAGRAM_ID && account.username?.toLowerCase() === DOTT_ENERGY_HANDLE
+    ? dottEnergyRepliesSince() : undefined;
+  const managedReply = carmarket || Boolean(energySince);
+  const autoResponseEnabled = (shouldSendReplies || managedReply) && (!energyOwner || Boolean(energySince))
     ? await getInstagramAutoResponseEnabledForAccount(userId, [account.accountId, account.username ?? ''])
     : false;
   let synced = 0;
@@ -176,7 +181,7 @@ export async function syncInstagramInboxForUser(
 
   for (const conversation of conversations) {
     const messages = [...(conversation.messages?.data ?? [])].reverse();
-    const latestText = carmarket ? conversation.messages?.data?.find(message => message.id && message.from?.id && message.message?.trim()) : undefined;
+    const latestText = managedReply ? conversation.messages?.data?.find(message => message.id && message.from?.id && message.message?.trim()) : undefined;
     for (const message of messages) {
       const messageId = String(message.id ?? '').trim();
       const text = String(message.message ?? '').trim();
@@ -202,7 +207,7 @@ export async function syncInstagramInboxForUser(
       };
 
       // A display-only refresh must not claim messages reserved for the poller.
-      if (carmarket && autoResponseEnabled && !shouldSendReplies) {
+      if (managedReply && autoResponseEnabled && !shouldSendReplies) {
         syncedMessages.push(serializeInstagramMessage(storageId, payload));
         synced += 1;
         continue;
@@ -210,7 +215,7 @@ export async function syncInstagramInboxForUser(
 
       let firestoreRef: admin.firestore.DocumentReference<admin.firestore.DocumentData> | null = null;
       let fallbackStored = false;
-      const durableReservation = (userId === NGOGO_USER_ID || carmarket) && supabaseFallbackService.isConfigured();
+      const durableReservation = (userId === NGOGO_USER_ID || managedReply) && supabaseFallbackService.isConfigured();
       if (durableReservation) {
         try {
           fallbackStored = await supabaseFallbackService.reserveInboundMessage({
@@ -265,8 +270,9 @@ export async function syncInstagramInboxForUser(
         continue;
       }
 
-      if (!autoResponseEnabled || (carmarket && (message !== latestText || isOptOutText(text)))) {
-        if (carmarket && isOptOutText(text)) {
+      if (!autoResponseEnabled || (managedReply && (message !== latestText || isOptOutText(text))) ||
+          (energySince && !(Date.parse(message.created_time ?? '') >= energySince))) {
+        if (managedReply && isOptOutText(text)) {
           await recordOptOutIfRequested({ platform: 'instagram', ownerId: userId, recipientId: senderId, text }).catch(() => undefined);
         }
         if (firestoreRef) await firestoreRef.set({ replyStatus: 'disabled', replyAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
@@ -275,8 +281,8 @@ export async function syncInstagramInboxForUser(
       }
 
       try {
-        const age = Date.now() - Date.parse(carmarket ? message.created_time ?? '' : createdAt);
-        if ((durableReservation || carmarket) && (!Number.isFinite(age) || age < -60_000 || age >= 24 * 60 * 60 * 1000)) {
+        const age = Date.now() - Date.parse(managedReply ? message.created_time ?? '' : createdAt);
+        if ((durableReservation || managedReply) && (!Number.isFinite(age) || age < -60_000 || age >= 24 * 60 * 60 * 1000)) {
           if (firestoreRef) await firestoreRef.set({ replyStatus: 'expired' }, { merge: true });
           await supabaseFallbackService.updateInboundMessage(storageId, { status: 'expired', error: 'Reply window expired' });
           continue;

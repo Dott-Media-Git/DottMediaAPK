@@ -4,6 +4,9 @@ type EventRecord = { id: string; channel: string; senderId: string; message: str
 export type FacebookPageMessage = {
   id: string; pageId: string; ownerId: string; senderId: string; message: string; timestamp: number;
 };
+export type FacebookPageComment = {
+  id: string; commentId: string; pageId: string; ownerId: string; message: string; timestamp?: number;
+};
 
 export function isInMessengerReplyWindow(timestamp: number, now = Date.now()) {
   return Number.isFinite(timestamp) && timestamp <= now + 60_000 && now - timestamp < 24 * 60 * 60_000;
@@ -13,6 +16,7 @@ export async function storeFacebookPageEvents(body: any, dependencies: {
   findOwner: (pageId: string) => Promise<string | null>;
   reserve: (event: EventRecord) => Promise<boolean>;
   onNewMessage?: (message: FacebookPageMessage) => Promise<void>;
+  onNewComment?: (comment: FacebookPageComment) => Promise<void>;
 }) {
   for (const entry of body.entry) {
     const pageId = String(entry?.id ?? '');
@@ -24,9 +28,16 @@ export async function storeFacebookPageEvents(body: any, dependencies: {
       const senderId = String(value?.from?.id ?? '');
       if (change?.field !== 'feed' || value?.item !== 'comment' || !id || !value?.message || senderId === pageId) continue;
       if (value?.verb && value.verb !== 'add') continue;
-      await dependencies.reserve({ id: `facebook_page_comment_${pageId}_${id}`, channel: 'facebook',
+      const recordId = `facebook_page_comment_${pageId}_${id}`;
+      const stored = await dependencies.reserve({ id: recordId, channel: 'facebook',
         senderId: senderId || 'unknown', message: String(value.message), messageType: 'comment', status: 'received',
         payload: { ownerId, accountId: pageId, commentId: id, source: 'page_webhook' } });
+      if (stored && senderId) {
+        const created = Number(value.created_time ?? 0);
+        const timestamp = created > 1e12 ? created : created * 1000;
+        await dependencies.onNewComment?.({ id: recordId, commentId: id, ownerId, pageId,
+          message: String(value.message), timestamp: timestamp || undefined });
+      }
     }
     for (const event of entry.messaging ?? []) {
       const senderId = String(event?.sender?.id ?? '');

@@ -13,6 +13,7 @@ import { isOptOutText, recordOptOutIfRequested, recordOutreachOptIn } from '../s
 import { getInstagramAutoResponseEnabledForAccount } from '../services/instagramInboxService';
 import { syncInstagramInboxForUser } from '../services/instagramInboxSyncService';
 import { supabaseFallbackService } from '../services/supabaseFallbackService';
+import { DOTT_ENERGY_OWNER_ID, dottEnergyRepliesSince } from '../services/dottEnergyReplyScope';
 
 const enabled = process.env.IG_DM_POLL_ENABLED !== 'false';
 const scheduleExpression = process.env.IG_DM_POLL_CRON ?? '*/1 * * * *';
@@ -20,6 +21,7 @@ const conversationLimit = Math.max(Number(process.env.IG_DM_CONVERSATION_LIMIT ?
 const messageLimit = Math.max(Number(process.env.IG_DM_MESSAGE_LIMIT ?? 10), 1);
 const startAtMs = Date.parse(process.env.IG_DM_POLL_START_AT ?? new Date().toISOString());
 const processedInMemory = new Set<string>();
+let loggedEnergyInboxCheck = false;
 let storedAccountsCache: { expiresAt: number; accounts: Array<{ userId: string; email?: string | null }> } = {
   expiresAt: 0,
   accounts: [],
@@ -203,6 +205,16 @@ const reserveMessage = async (
 };
 
 export const pollInstagramDmsOnce = async () => {
+  if (dottEnergyRepliesSince()) {
+    await syncInstagramInboxForUser(DOTT_ENERGY_OWNER_ID).then(() => {
+      if (!loggedEnergyInboxCheck) {
+        console.info('[dott-energy-replies] Instagram inbox online');
+        loggedEnergyInboxCheck = true;
+      }
+    }).catch(error => {
+      console.warn('[dott-energy-replies] Instagram inbox check failed', { type: (error as Error).name });
+    });
+  }
   const storedAccounts = await getStoredInstagramLoginUsers();
   // Keep Ngogo responsive even when another account's provider is slow.
   storedAccounts.sort((a, b) => Number(b.userId === 'ouwaugr76lhdQ6IJbTuoCK9yMV93') - Number(a.userId === 'ouwaugr76lhdQ6IJbTuoCK9yMV93'));
@@ -212,6 +224,7 @@ export const pollInstagramDmsOnce = async () => {
   // those credentials directly so auto-response continues while the user is
   // offline; the same sync path is used by the Inbox screen.
   for (const account of storedAccounts) {
+    if (account.userId === DOTT_ENERGY_OWNER_ID && dottEnergyRepliesSince()) continue;
     try {
       await syncInstagramInboxForUser(account.userId, account.email);
       handledUserIds.add(account.userId);
