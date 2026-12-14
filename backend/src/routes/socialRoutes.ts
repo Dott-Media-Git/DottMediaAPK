@@ -20,6 +20,7 @@ import { fetchBwinMetaSocialProfile, resolveKnownLiveSocialProfile } from '../se
 import { canUsePrimarySocialDefaults } from '../utils/socialAccess';
 import { createSignedState, verifySignedState } from '../utils/oauthState';
 import { threadsScopesForUser } from '../utils/threadsScopes';
+import { THREADS_AUTHORIZE_URL } from '../utils/threadsAuthorization';
 import { socialAccountLabels } from '../utils/socialAccountLabels';
 import { hasTwitterCredentials } from '../services/twitterOAuthService';
 import { clearPollSocialAccountsCache } from '../services/pollSocialAccountResolver';
@@ -553,15 +554,7 @@ const getThreadsScopes = (userId?: string) => {
 
 const buildThreadsConnectUrl = (req: Request, userId: string, orgId?: string | null, email?: string | null) => {
   const { appId, redirectUri } = getThreadsAppConfig(req);
-  let url: URL;
-  try {
-    url = new URL(firstConfigured(process.env.THREADS_AUTHORIZE_URL, 'https://www.threads.net/oauth/authorize'));
-  } catch {
-    url = new URL('https://www.threads.net/oauth/authorize');
-  }
-  if (!['threads.net', 'www.threads.net'].includes(url.hostname)) {
-    url = new URL('https://www.threads.net/oauth/authorize');
-  }
+  const url = new URL(THREADS_AUTHORIZE_URL);
   url.searchParams.set('client_id', appId);
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('response_type', 'code');

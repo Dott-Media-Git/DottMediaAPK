@@ -11,7 +11,8 @@ import { autoPostService } from '../services/autoPostService';
 import { supabaseFallbackService } from '../services/supabaseFallbackService';
 import { consumeUsage, isFirestoreResourceExhausted, resolveBillingScope } from '../services/billing/billingService';
 import { oauthSuccessRedirect, sanitizeOAuthReturnUrl } from '../utils/oauthRedirect';
-import { threadsScopesForUser } from '../utils/threadsScopes';
+import { isThreadsReviewUser, threadsScopesForUser } from '../utils/threadsScopes';
+import { isThreadsAuthorizationUrl, THREADS_AUTHORIZE_URL } from '../utils/threadsAuthorization';
 import { isOptionalMetaScope, withFacebookInsightsScope } from '../utils/metaFacebookInsightsScope';
 import { defaultAdsScopes, withPageAdsScopes } from '../utils/metaAdsScopes';
 import { meterConnectionUsage } from '../utils/connectionUsage';
@@ -367,10 +368,13 @@ const buildOAuthUrl = (
   return url.toString();
 };
 
+const getThreadsReviewIds = () =>
+  process.env.THREADS_REPLY_SCOPE_REVIEW_USER_IDS ?? resolveRenderEnv().THREADS_REPLY_SCOPE_REVIEW_USER_IDS ?? '';
+
 const getThreadsScopes = (userId?: string) => {
   const renderEnv = resolveRenderEnv();
   const raw = process.env.THREADS_APP_SCOPES ?? renderEnv.THREADS_APP_SCOPES ?? '';
-  const reviewIds = process.env.THREADS_REPLY_SCOPE_REVIEW_USER_IDS ?? renderEnv.THREADS_REPLY_SCOPE_REVIEW_USER_IDS ?? '';
+  const reviewIds = getThreadsReviewIds();
   if (raw.trim()) {
     return threadsScopesForUser(splitScopes(raw), userId, reviewIds);
   }
@@ -386,29 +390,17 @@ const buildThreadsOAuthUrl = (req: Request, userId: string, orgId?: string | nul
     email: email || undefined,
     returnUrl: sanitizeOAuthReturnUrl(returnUrl),
   });
-  const configuredAuthorizeUrl = firstConfigured(
-    process.env.THREADS_AUTHORIZE_URL,
-    'https://www.threads.net/oauth/authorize',
-  );
-  let url: URL;
-  try {
-    url = new URL(configuredAuthorizeUrl);
-  } catch {
-    // Do not let a stale/blank Render variable turn the connect button into a
-    // generic 500. The official Threads endpoint is a safe default.
-    url = new URL('https://www.threads.net/oauth/authorize');
-  }
-  if (!['threads.net', 'www.threads.net'].includes(url.hostname)) {
-    url = new URL('https://www.threads.net/oauth/authorize');
-  }
+  const url = new URL(THREADS_AUTHORIZE_URL);
   url.searchParams.set('client_id', appId);
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('scope', getThreadsScopes(userId).join(','));
   url.searchParams.set('state', state);
   url.searchParams.set('return_scopes', 'true');
-  url.searchParams.set('auth_type', 'rerequest');
-  url.searchParams.set('prompt', 'consent');
+  if (isThreadsReviewUser(userId, getThreadsReviewIds())) {
+    url.searchParams.set('auth_type', 'rerequest');
+    url.searchParams.set('prompt', 'consent');
+  }
   return url.toString();
 };
 
@@ -446,7 +438,7 @@ const renderThreadsHandoffHtml = (authorizationUrl: string) => {
       <h1>Continue to Threads permissions</h1>
       <p>Dott Media is ready to open the official Threads authorization screen. Log in if Threads asks, then approve the permissions for Dott-Media.</p>
       <a id="continueLink" href=${safeUrl}>Continue to Threads</a>
-      <small>If Threads opens your normal feed after login, come back to this page and press Continue to Threads again. If it still opens the feed, the Threads account may need to be added as a tester or the app must be live/reviewed for that user.</small>
+      <small>If Threads displays HTTP 429, wait before starting a fresh connection from Social Integrations. If Threads opens the feed and never asks for permissions, check that your account can authorize this app.</small>
     </main>
   </body>
 </html>`;
@@ -1173,7 +1165,7 @@ router.post('/integrations/threads/start', requireFirebaseForm, async (req, res,
     const authUser = (req as AuthedRequest).authUser;
     if (!authUser?.uid) throw createHttpError(401, 'Unauthorized');
     const orgId = typeof req.body?.orgId === 'string' ? req.body.orgId : null;
-    res.status(200).send(renderThreadsHandoffHtml(buildThreadsOAuthUrl(req, authUser.uid, orgId, authUser.email, req.body?.returnUrl)));
+    res.set('Cache-Control', 'no-store').status(200).send(renderThreadsHandoffHtml(buildThreadsOAuthUrl(req, authUser.uid, orgId, authUser.email, req.body?.returnUrl)));
   } catch (error) {
     next(error);
   }
@@ -1185,7 +1177,7 @@ router.get('/integrations/threads/connect-url', requireFirebase, async (req, res
     const userId = authUser?.uid;
     if (!userId) throw createHttpError(401, 'Unauthorized');
     const authorizationUrl = buildThreadsOAuthUrl(req, userId, req.header('x-org-id'), authUser?.email, req.query.returnUrl);
-    res.json({ url: buildThreadsHandoffUrl(req, authorizationUrl), authorizationUrl });
+    res.set('Cache-Control', 'no-store').json({ url: buildThreadsHandoffUrl(req, authorizationUrl), authorizationUrl });
   } catch (error) {
     next(error);
   }
@@ -1196,10 +1188,10 @@ router.get('/integrations/threads/handoff', (req, res) => {
     const target = typeof req.query.target === 'string' ? req.query.target : '';
     const authorizationUrl = decodeThreadsHandoffTarget(target);
     const parsed = new URL(authorizationUrl);
-    if (!['threads.net', 'www.threads.net', 'threads.com', 'www.threads.com'].includes(parsed.hostname)) {
+    if (!isThreadsAuthorizationUrl(parsed)) {
       throw createHttpError(400, 'Invalid Threads authorization target');
     }
-    res.status(200).send(renderThreadsHandoffHtml(parsed.toString()));
+    res.set('Cache-Control', 'no-store').status(200).send(renderThreadsHandoffHtml(parsed.toString()));
   } catch (error) {
     res.status(400).send(renderCallbackHtml('Threads connection failed', 'Unable to open the Threads authorization handoff. Please start again from Dott Media.'));
   }
@@ -1515,7 +1507,7 @@ router.get('/integrations/threads/callback', async (req, res) => {
   }
 
   try {
-    const requiredScopes = getThreadsScopes();
+    const requiredScopes = getThreadsScopes(state.userId);
     assertRequiredThreadsScopes(requiredScopes, callbackGrantedScopes, deniedScopes);
 
     const shortLivedToken = await exchangeThreadsCodeForToken(req, code);
@@ -1578,15 +1570,16 @@ router.get('/integrations/threads/callback', async (req, res) => {
 
     res.redirect(303, oauthSuccessRedirect('threads', state.returnUrl));
   } catch (error) {
-    console.error('[threads] connection failed', error);
+    const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+    const code = axios.isAxiosError(error) ? error.response?.data?.error?.code : undefined;
+    console.warn('[threads] connection failed', { status, code: typeof code === 'number' ? code : undefined });
+    const missingPermissions = error instanceof Error && /^Threads did not grant required permissions: [a-z_, ]+$/.test(error.message);
+    const message = status === 429
+      ? 'Threads is temporarily limiting connection requests. Wait before starting a fresh connection from Social Integrations.'
+      : missingPermissions ? error.message : 'Unable to complete the Threads connection. Start a fresh connection from Social Integrations.';
     res
-      .status(400)
-      .send(
-        renderCallbackHtml(
-          'Threads connection failed',
-          (error as Error).message || 'Unable to complete the Threads connection flow.',
-        ),
-      );
+      .status(status === 429 ? 429 : 400)
+      .send(renderCallbackHtml('Threads connection failed', message));
   }
 });
 
