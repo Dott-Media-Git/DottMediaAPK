@@ -1342,7 +1342,9 @@ router.get('/integrations/meta/callback', async (req, res) => {
       }
     }
 
-    await persistSocialAccounts(state.userId, { email: userData.email ?? null, socialAccounts: currentAccounts });
+    const updatedAccounts = Object.fromEntries(connectedPlatforms.map(platform => [platform, currentAccounts[platform]]));
+    if (requestedPlatform === 'ads') updatedAccounts.metaAds = currentAccounts.metaAds;
+    await persistSocialAccounts(state.userId, { email: userData.email ?? null, socialAccounts: updatedAccounts });
 
     if (connectedPlatforms.includes('facebook') && mayUpdateFacebookSubscription) {
       try {
@@ -1564,7 +1566,7 @@ router.get('/integrations/threads/callback', async (req, res) => {
       }
     }
 
-    await persistSocialAccounts(state.userId, { email: userData.email ?? null, socialAccounts: currentAccounts });
+    await persistSocialAccounts(state.userId, { email: userData.email ?? null, socialAccounts: { threads: currentAccounts.threads } });
     try {
       await mergeAutopostPlatforms(state.userId, ['threads']);
     } catch (error) {

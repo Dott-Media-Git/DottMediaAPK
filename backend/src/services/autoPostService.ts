@@ -5836,7 +5836,9 @@ export class AutoPostService {
       );
       userData = userDoc.data() as { email?: string | null; socialAccounts?: SocialAccounts } | undefined;
       if (userData?.socialAccounts) {
-        const { linkedin: _linkedin, ...otherAccounts } = userData.socialAccounts;
+        // Threads uses Supabase as its authoritative connection store. A
+        // Firestore mirror must never restore a disconnected authorization.
+        const { linkedin: _linkedin, threads: _threads, ...otherAccounts } = userData.socialAccounts;
         if (twitterOAuthConfig()) delete otherAccounts.twitter;
         if (Object.keys(otherAccounts).length) {
           void supabaseFallbackService.upsertSocialAccounts(userId, {
@@ -5853,6 +5855,9 @@ export class AutoPostService {
     }
     const fallback = await storedCredentials as { email?: string | null; socialAccounts?: SocialAccounts } | null;
     if (!userData?.socialAccounts && fallback) userData = fallback;
+    if (fallback?.socialAccounts && Object.prototype.hasOwnProperty.call(fallback.socialAccounts, 'threads')) {
+      userData = { ...userData, socialAccounts: { ...userData?.socialAccounts, threads: fallback.socialAccounts.threads } };
+    }
     const linkedin = fallback?.socialAccounts?.linkedin;
     if (linkedin) userData = { ...userData, socialAccounts: { ...userData?.socialAccounts, linkedin } };
     const twitter = fallback?.socialAccounts?.twitter;

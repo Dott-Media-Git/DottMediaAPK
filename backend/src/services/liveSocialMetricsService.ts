@@ -699,6 +699,10 @@ const mergeSocialProfiles = (profiles: Array<UserSocialProfile | null | undefine
     if (!orgId && profile.orgId) orgId = profile.orgId;
     const accounts = profile.socialAccounts ?? {};
     Object.entries(accounts).forEach(([platform, account]) => {
+      if (platform === 'threads' && account === null) {
+        mergedAccounts[platform] = account;
+        return;
+      }
       const current = mergedAccounts[platform];
       if (!current || !Object.keys(current as Record<string, unknown>).length) {
         mergedAccounts[platform] = account;
@@ -728,6 +732,10 @@ const mergeSocialAccountsPreservingTokens = (
 ): UserSocialAccounts => {
   if (!overlay) return base;
   Object.entries(overlay).forEach(([platform, account]) => {
+    if (platform === 'threads' && account === null) {
+      base[platform] = account;
+      return;
+    }
     const current = base[platform];
     if (!current || !Object.keys(current as Record<string, unknown>).length) {
       base[platform] = account;
@@ -754,6 +762,10 @@ const mergeSocialAccountsPreferOverlay = (
 ): UserSocialAccounts => {
   if (!overlay) return base;
   Object.entries(overlay).forEach(([platform, account]) => {
+    if (platform === 'threads' && account === null) {
+      base[platform] = account;
+      return;
+    }
     if (!account || typeof account !== 'object') return;
     const current = base[platform];
     const mergedAccount = {

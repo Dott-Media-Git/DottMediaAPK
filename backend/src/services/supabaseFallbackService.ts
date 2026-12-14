@@ -1155,7 +1155,7 @@ class SupabaseFallbackService {
 
   async upsertSocialAccounts(
     userId: string,
-    payload: { email?: string | null; socialAccounts?: Record<string, unknown>; replace?: boolean },
+    payload: { email?: string | null; socialAccounts?: Record<string, unknown>; replace?: boolean; preserveThreadsDisconnect?: boolean },
   ) {
     if (!this.isConfigured() || !userId) return;
     let existingAccounts: Record<string, unknown> = {};
@@ -1169,6 +1169,7 @@ class SupabaseFallbackService {
             : {};
         existingEmail = existing?.email ?? null;
       } catch (error) {
+        if (payload.preserveThreadsDisconnect) throw error;
         console.warn('[supabase-fallback] unable to load existing social accounts before merge', {
           userId,
           error: error instanceof Error ? error.message : String(error),
@@ -1182,7 +1183,8 @@ class SupabaseFallbackService {
         sanitizeJson(
           payload.replace
             ? payload.socialAccounts ?? {}
-            : { ...existingAccounts, ...(payload.socialAccounts ?? {}) },
+            : { ...existingAccounts, ...(payload.socialAccounts ?? {}),
+                ...(payload.preserveThreadsDisconnect && existingAccounts.threads === null ? { threads: null } : {}) },
         ) ?? {},
       updated_at: NOW(),
     };
@@ -1238,7 +1240,7 @@ class SupabaseFallbackService {
     });
   }
 
-  async upsertSocialAccount(userId: string, platform: string, account: Record<string, unknown>, email?: string, expectedAccessToken?: string) {
+  async upsertSocialAccount(userId: string, platform: string, account: Record<string, unknown> | null, email?: string, expectedAccessToken?: string) {
     if (!this.isConfigured() || !userId) throw new Error('Supabase social storage is unavailable');
     const table = 'dott_social_accounts';
     const filter = { user_id: `eq.${userId}` };

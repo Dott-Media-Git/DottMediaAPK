@@ -22,6 +22,8 @@ import { createSignedState, verifySignedState } from '../utils/oauthState';
 import { threadsScopesForUser } from '../utils/threadsScopes';
 import { socialAccountLabels } from '../utils/socialAccountLabels';
 import { hasTwitterCredentials } from '../services/twitterOAuthService';
+import { clearPollSocialAccountsCache } from '../services/pollSocialAccountResolver';
+import { isThreadsExplicitlyDisconnected, threadsConnectionStatus } from '../utils/threadsConnectionState';
 
 const CRON_SECRET = process.env.CRON_SECRET;
 const META_GRAPH_VERSION = process.env.META_GRAPH_VERSION ?? 'v23.0';
@@ -105,6 +107,10 @@ const mergeLiveHistoryProfiles = (...profiles: Array<LiveHistoryProfile | null |
     if (!profile) return acc;
     const socialAccounts = { ...(acc?.socialAccounts ?? {}) };
     Object.entries(profile.socialAccounts ?? {}).forEach(([platform, account]) => {
+      if (platform === 'threads' && account === null) {
+        socialAccounts[platform] = account;
+        return;
+      }
       const mergedAccount = mergeHistoryAccount(
         socialAccounts[platform] as Record<string, unknown> | undefined,
         account as Record<string, unknown> | undefined,
@@ -679,13 +685,14 @@ const loadStatusSocialAccounts = async (userId: string, email?: string | null) =
         }
       : null,
   );
-  const socialAccounts = { ...(merged?.socialAccounts ?? stored.socialAccounts ?? {}) };
+  const socialAccounts: Record<string, any> = { ...(merged?.socialAccounts ?? stored.socialAccounts ?? {}) };
   const socialDisconnects = stored.socialDisconnects ?? {};
   Object.entries(socialDisconnects).forEach(([platform, disconnected]) => {
     // A successful fallback-store connection supersedes an old Firestore-only
     // disconnect marker. Explicit disconnects remove the fallback credential.
     if (disconnected && !stored.socialAccounts?.[platform]) delete socialAccounts[platform];
   });
+  if (isThreadsExplicitlyDisconnected(stored.socialAccounts)) socialAccounts.threads = null;
   return {
     email: stored.email ?? email ?? null,
     socialAccounts,
@@ -746,6 +753,18 @@ const clearSocialDisconnects = async (userId: string, platforms: string[]) => {
 };
 
 const disconnectSocialPlatform = async (userId: string, platform: string) => {
+  if (platform === 'threads' && supabaseFallbackService.isConfigured()) {
+    // Keep an explicit disconnect in the primary store so a legacy token or
+    // default profile cannot recreate the connection after a refresh.
+    await supabaseFallbackService.upsertSocialAccount(userId, platform, null);
+    clearPollSocialAccountsCache(userId);
+    const cleanup = firestore.collection('users').doc(userId).update({
+      'socialAccounts.threads': admin.firestore.FieldValue.delete(),
+      'socialDisconnects.threads': true,
+    }).catch(() => undefined);
+    await withFallbackTimeout('Threads Firebase disconnect cleanup', cleanup, 1200, undefined);
+    return;
+  }
   const stored = await loadStoredSocialAccounts(userId);
   const socialAccounts = { ...(stored.socialAccounts ?? {}) };
   delete socialAccounts[platform];
@@ -786,7 +805,7 @@ const disconnectSocialPlatform = async (userId: string, platform: string) => {
     throw fallbackError;
   }
 
-  return socialAccounts;
+  clearPollSocialAccountsCache(userId);
 };
 
 const mergeAutopostPlatforms = async (userId: string, platformsToAdd: string[]) => {
@@ -1347,11 +1366,10 @@ router.get('/social/status', requireFirebase, async (req, res, next) => {
       instagram:
         Boolean(accounts.instagram?.accessToken && accounts.instagram?.accountId) ||
         (allowDefaults && Boolean(config.channels.instagram.accessToken && config.channels.instagram.businessId)),
-      threads:
-        Boolean(accounts.threads?.accessToken && accounts.threads?.accountId) ||
+      threads: threadsConnectionStatus(accounts,
         (allowDefaults && Boolean(config.channels.threads.accessToken && config.channels.threads.profileId)) ||
         (isBwinHistoryRequest(authUser.uid, authUser.email, userData?.email) &&
-          process.env.BWIN_THREADS_CONNECTED === 'true'),
+          process.env.BWIN_THREADS_CONNECTED === 'true')),
       linkedin:
         Boolean(accounts.linkedin?.accessToken && accounts.linkedin?.urn) ||
         (allowDefaults && Boolean(config.linkedin.accessToken && config.linkedin.organizationId)),
@@ -1457,7 +1475,8 @@ router.get('/social/threads/callback', async (req, res) => {
       }
     }
 
-    await persistSocialAccounts(state.userId, { email: userData.email ?? null, socialAccounts: currentAccounts });
+    await persistSocialAccounts(state.userId, { email: userData.email ?? null, socialAccounts: { threads: currentAccounts.threads } });
+    clearPollSocialAccountsCache(state.userId);
     try {
       await mergeAutopostPlatforms(state.userId, ['threads']);
     } catch (error) {
@@ -1631,8 +1650,8 @@ router.delete('/social/credentials/:platform', requireFirebase, async (req, res,
       return res.status(401).json({ message: 'Unauthorized' });
     }
 
-    const socialAccounts = await disconnectSocialPlatform(authUser.uid, platform);
-    res.json({ success: true, platform, socialAccounts });
+    await disconnectSocialPlatform(authUser.uid, platform);
+    res.json({ success: true, platform });
   } catch (error) {
     next(error);
   }

@@ -106,6 +106,7 @@ async function backfillSocialAccounts() {
     await supabaseFallbackService.upsertSocialAccounts(doc.id, {
       email: typeof data.email === 'string' ? data.email : null,
       socialAccounts,
+      preserveThreadsDisconnect: true,
     });
     count += 1;
   }
