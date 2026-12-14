@@ -12,7 +12,7 @@ import { firestore } from '../db/firestore.js';
 import { config } from '../config.js';
 import { contentGenerationService, GeneratedContent } from '../packages/services/contentGenerationService.js';
 import { socialAnalyticsService } from '../packages/services/socialAnalyticsService.js';
-import { SocialAccounts } from '../packages/services/socialPostingService.js';
+import { MAX_PER_DAY, type SocialAccounts } from '../packages/services/socialPostingService.js';
 import { publishToInstagram, publishToInstagramReel, publishToInstagramStory } from '../packages/services/socialPlatforms/instagramPublisher.js';
 import { publishToFacebook, publishToFacebookStory } from '../packages/services/socialPlatforms/facebookPublisher.js';
 import { publishToLinkedIn } from '../packages/services/socialPlatforms/linkedinPublisher.js';
@@ -37,7 +37,8 @@ import { metaAdsService } from './metaAdsService.js';
 import { carMarketAdsOwnerId } from './carMarketAdsAccount.js';
 import { hasTwitterCredentials, twitterOAuthConfig } from './twitterOAuthService.js';
 import { pickCarmarketWalkaround, prepareCarmarketWalkaround } from './carmarketWalkaroundService.js';
-import { consumeUsageBatch, resolveBillingScope } from './billing/billingService.js';
+import { consumeUsageBatch, isFirestoreResourceExhausted, resolveBillingScope } from './billing/billingService.js';
+import { getDottiReelLibrary, selectDottiLibraryReel, usesDottiReelLibrary, verifyDottiReelAccount } from './dottiReelLibraryService.js';
 import {
   buildCarmarketVehicleCaption,
   getCarmarketSourceKey,
@@ -182,7 +183,7 @@ type ScheduledPostContentHistory = {
   contentKeys: string[];
 };
 type VideoPlatform = 'youtube' | 'tiktok' | 'instagram_reels';
-type VideoSelection = { videoUrl?: string; nextCursor?: number; caption?: string };
+type VideoSelection = { videoUrl?: string; nextCursor?: number; caption?: string; title?: string };
 type FootballTrendContentType = 'news' | 'video' | 'result' | 'prediction' | 'table' | 'top_scorer';
 type ExecuteOptions = {
   platforms?: string[];
@@ -4881,7 +4882,12 @@ export class AutoPostService {
         nextRun: nextRunDate.toISOString(),
       };
     }
-    const credentials = await this.resolveCredentials(userId);
+    const dottiReelLibrary = isReelsRun && usesDottiReelLibrary(userId) ? await getDottiReelLibrary() : null;
+    // The Dotti login's normal channel bindings can point to another brand.
+    // This existing Reel rotation uses only the verified Dotti Instagram identity.
+    const credentials: SocialAccounts = dottiReelLibrary
+      ? { instagram: await verifyDottiReelAccount() }
+      : await this.resolveCredentials(userId);
     const isCarmarketReel = (platform: string) => userId === carMarketAdsOwnerId && platform === 'instagram_reels';
     const canPublish = (platform: string) => this.hasCredentialsForPlatform(platform, credentials)
       && (!isCarmarketReel(platform) || credentials.instagram?.username?.toLowerCase() === 'carmarketplace999');
@@ -5356,9 +5362,22 @@ export class AutoPostService {
       ? publishPlatforms.filter(platform => !isCarmarketReel(platform))
       : publishPlatforms;
     if (readyPlatforms.length) {
-      await consumeUsageBatch(resolveBillingScope(userId), [
-        { resource: 'scheduledPosts', amount: readyPlatforms.length },
-      ]);
+      try {
+        await consumeUsageBatch(resolveBillingScope(userId), [
+          { resource: 'scheduledPosts', amount: readyPlatforms.length },
+        ]);
+      } catch (error) {
+        const primary = (process.env.PRIMARY_DATA_STORE ?? 'supabase').toLowerCase();
+        if (!dottiReelLibrary || primary !== 'supabase' || !isFirestoreResourceExhausted(error)) throw error;
+        const today = new Date().toISOString().slice(0, 10);
+        const [limit, posts] = await Promise.all([
+          supabaseFallbackService.getSocialLimit(`${userId}_${today}`),
+          supabaseFallbackService.getPostedPostsByDate(userId, today, MAX_PER_DAY),
+        ]);
+        if (Math.max(limit?.postedCount ?? 0, posts.length) + readyPlatforms.length > MAX_PER_DAY) {
+          throw new Error('Dotti’s daily posting limit has been reached.');
+        }
+      }
     }
 
     for (const platform of readyPlatforms) {
@@ -5412,13 +5431,16 @@ export class AutoPostService {
       const tags = platform === 'youtube' && enableYouTubeShorts ? ['shorts'] : undefined;
 
       if (supportsVideo && isVideoPlatform) {
-        const platformSelection = isCarmarketReel(platform) && walkaround ? walkaround : await this.selectNextVideo(
-          job,
-          platform as VideoPlatform,
-          fallbackVideoPool,
-          userId,
-          recentVideoSet,
-        );
+        const platformSelection: VideoSelection = dottiReelLibrary && platform === 'instagram_reels'
+          ? selectDottiLibraryReel(
+              dottiReelLibrary,
+              job.reelsVideoUrls?.length ? job.reelsVideoUrls : job.reelsVideoUrl ? [job.reelsVideoUrl] : [],
+              job.reelsVideoCursor ?? 0,
+              recentVideoSet,
+            )
+          : isCarmarketReel(platform) && walkaround ? walkaround : await this.selectNextVideo(
+              job, platform as VideoPlatform, fallbackVideoPool, userId, recentVideoSet,
+            );
         if (platformSelection.videoUrl) {
           videoUrl = platformSelection.videoUrl;
           if (platformSelection.caption) {
@@ -5438,7 +5460,7 @@ export class AutoPostService {
           videoUrl = genericVideoSelection.videoUrl;
           usedGenericVideo = true;
         }
-        videoTitle = platform === 'youtube' ? job.videoTitle?.trim() : undefined;
+        videoTitle = platformSelection.title ?? (platform === 'youtube' ? job.videoTitle?.trim() : undefined);
         if (platform === 'youtube' && enableYouTubeShorts && videoTitle) {
           videoTitle = this.ensureShortsTitle(videoTitle);
         }
@@ -5525,7 +5547,7 @@ export class AutoPostService {
         });
       } catch (error) {
         let retryError = error as Error;
-        if (platform === 'instagram_reels' && !isCarmarketReel(platform)) {
+        if (platform === 'instagram_reels' && !isCarmarketReel(platform) && !dottiReelLibrary) {
           const retryCursor =
             typeof cursorUpdates.reelsVideoCursor === 'number'
               ? cursorUpdates.reelsVideoCursor

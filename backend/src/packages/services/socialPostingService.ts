@@ -69,7 +69,7 @@ const CLIENT_ENV_PREFIXES: Record<string, string> = {
 };
 const AUX_WELLNESS_USER_ID = 'cMPZQccGggbhZe9dbvtxFmBehP02';
 
-const MAX_PER_DAY = 5;
+export const MAX_PER_DAY = 5;
 const DEPRECATED_CLIENT_CAMPAIGN_USER_IDS = new Set([
   'acmVetCcOiTHeGk5D7eDYieamDF3',
   'D1iNgjLKNRaQhH35M0NmGfw1LVD2',
