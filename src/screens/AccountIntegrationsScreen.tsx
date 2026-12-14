@@ -680,7 +680,7 @@ export const AccountIntegrationsScreen: React.FC = () => {
     setSavingPlatform(platform);
     try {
       const nextAccounts = pruneAccounts({ ...socialAccounts, [platform]: nextPlatform });
-      await saveSocialCredentials(state.user.uid, nextAccounts);
+      await saveSocialCredentials(state.user.uid, platform === 'threads' ? { threads: nextPlatform } : nextAccounts);
       setSocialAccounts(nextAccounts);
       setDrafts(prev => ({ ...prev, [platform]: { ...EMPTY_DRAFTS[platform] } }));
       setExpandedPlatform(null);
@@ -1202,6 +1202,7 @@ export const AccountIntegrationsScreen: React.FC = () => {
                               placeholder={field.placeholder}
                               placeholderTextColor={colors.subtext}
                               style={styles.input}
+                              secureTextEntry={field.key === 'accessToken'}
                               autoCapitalize="none"
                               autoCorrect={false}
                             />

@@ -21,6 +21,7 @@ import { canUsePrimarySocialDefaults } from '../utils/socialAccess';
 import { createSignedState, verifySignedState } from '../utils/oauthState';
 import { threadsScopesForUser } from '../utils/threadsScopes';
 import { THREADS_AUTHORIZE_URL } from '../utils/threadsAuthorization';
+import { verifyManualThreadsConnection } from '../services/manualThreadsConnection';
 import { socialAccountLabels } from '../utils/socialAccountLabels';
 import { hasTwitterCredentials } from '../services/twitterOAuthService';
 import { clearPollSocialAccountsCache } from '../services/pollSocialAccountResolver';
@@ -1650,7 +1651,8 @@ router.delete('/social/credentials/:platform', requireFirebase, async (req, res,
   }
 });
 
-router.post('/social/credentials', requireFirebase, async (req, res, next) => {
+router.post('/social/credentials', (req, res, next) =>
+  req.body?.credentials?.threads ? requireFirebaseStrict(req, res, next) : requireFirebase(req, res, next), async (req, res, next) => {
   try {
     const payload = credentialsSchema.parse(req.body);
     const authUser = (req as AuthedRequest).authUser;
@@ -1696,25 +1698,19 @@ router.post('/social/credentials', requireFirebase, async (req, res, next) => {
       }
     }
 
+    const manualThreads = Boolean(payload.credentials.threads);
     if (payload.credentials.threads) {
       const suppliedToken = payload.credentials.threads.accessToken.trim();
       if (!suppliedToken) {
         return res.status(400).json({ message: 'Threads access token is required.' });
       }
 
-      // Threads user tokens must be exchanged with the app secret before they
-      // are persisted. This keeps manually supplied credentials on the same
-      // long-lived-token path as the OAuth callback flow.
-      const longLivedToken = await exchangeThreadsLongLivedToken(req, suppliedToken);
-      payload.credentials.threads.accessToken = longLivedToken;
-
-      if (!payload.credentials.threads.accountId?.trim()) {
-        const profile = await fetchThreadsMe(longLivedToken);
-        if (profile.id) payload.credentials.threads.accountId = profile.id;
-        if (!payload.credentials.threads.username && profile.username) {
-          payload.credentials.threads.username = profile.username;
-        }
-      }
+      const { appId, appSecret } = getThreadsAppConfig(req);
+      payload.credentials.threads = await verifyManualThreadsConnection({
+        userId: payload.userId, accessToken: suppliedToken, accountId: payload.credentials.threads.accountId,
+        appId, appSecret, graphBaseUrl: THREADS_GRAPH_BASE_URL, graphVersion: THREADS_GRAPH_VERSION,
+        requiredScopes: getThreadsScopes(payload.userId),
+      });
     }
 
     if (payload.credentials.instagram && !payload.credentials.threads) {
@@ -1750,7 +1746,14 @@ router.post('/social/credentials', requireFirebase, async (req, res, next) => {
       });
     }
 
-    await persistSocialAccounts(payload.userId, { socialAccounts: payload.credentials });
+    const { threads, ...otherAccounts } = payload.credentials;
+    if (manualThreads && threads && supabaseFallbackService.isConfigured()) {
+      await supabaseFallbackService.upsertSocialAccount(payload.userId, 'threads', threads, authUser.email);
+      if (Object.keys(otherAccounts).length) await persistSocialAccounts(payload.userId, { socialAccounts: otherAccounts });
+    } else {
+      await persistSocialAccounts(payload.userId, { socialAccounts: payload.credentials });
+    }
+    if (manualThreads) clearPollSocialAccountsCache(payload.userId);
     await clearSocialDisconnects(payload.userId, Object.keys(payload.credentials));
 
     res.json({ success: true });
