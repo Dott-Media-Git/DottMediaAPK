@@ -39,7 +39,7 @@ import { isCarmarketOwner } from '../services/carmarketDmReply';
 import { routesToDottiInstagramCommentPoller } from '../services/dottiInstagramCommentService';
 import { DOTT_ENERGY_OWNER_ID, DOTT_ENERGY_INSTAGRAM_ID, DOTT_ENERGY_PAGE_ID, dottEnergyRepliesSince } from '../services/dottEnergyReplyScope';
 import { replyToDottEnergyPageComment } from '../services/dottEnergyReplyService';
-import { ngogoRepliesSince, NGOGO_REPLY_INSTAGRAM_ID, NGOGO_REPLY_INSTAGRAM_PROFESSIONAL_ID, NGOGO_REPLY_OWNER_ID, NGOGO_REPLY_PAGE_ID, replyToNgogoPageComment } from '../services/ngogoReplyService';
+import { ngogoRepliesSince, NGOGO_REPLY_INSTAGRAM_ID, NGOGO_REPLY_INSTAGRAM_PROFESSIONAL_ID, NGOGO_REPLY_OWNER_ID, NGOGO_REPLY_PAGE_ID, replyToNgogoPageComment, sendNgogoDirectMessage } from '../services/ngogoReplyService';
 
 const router = Router();
 const verifyToken = process.env.META_VERIFY_TOKEN ?? process.env.VERIFY_TOKEN;
@@ -70,21 +70,26 @@ async function replyToOptedInPageMessage(event: FacebookPageMessage) {
     const generated = generateDirectMessageReply(event.message, 'facebook', event.ownerId, { pageId: event.pageId }, {
       senderId: event.senderId, storageId: event.id,
     });
-    const reply = isCarmarketOwner(event.ownerId) || event.ownerId === DOTT_ENERGY_OWNER_ID ||
-      (event.ownerId === NGOGO_REPLY_OWNER_ID && event.pageId === NGOGO_REPLY_PAGE_ID && ngogoRepliesSince())
+    const ngogo = event.ownerId === NGOGO_REPLY_OWNER_ID && event.pageId === NGOGO_REPLY_PAGE_ID && Boolean(ngogoRepliesSince());
+    const reply = isCarmarketOwner(event.ownerId) || event.ownerId === DOTT_ENERGY_OWNER_ID || ngogo
       ? await generated : await replyWithDeadline(generated, fallback, 4000);
     const binding = await supabaseFallbackService.findFacebookPageBinding(event.pageId);
     if (!binding?.messengerAutoReplySince || binding.userId !== event.ownerId ||
       event.timestamp < binding.messengerAutoReplySince || !isInMessengerReplyWindow(event.timestamp)) return;
     const version = process.env.META_GRAPH_VERSION ?? 'v25.0';
-    const text = `Automated reply · ${reply.trim() || fallback}`.slice(0, 2000);
-    const { data } = await axios.post(
-      `https://graph.facebook.com/${encodeURIComponent(version)}/${encodeURIComponent(event.pageId)}/messages`,
-      { recipient: { id: event.senderId }, messaging_type: 'RESPONSE', message: { text } },
-      { headers: { Authorization: `Bearer ${page.accessToken}` }, timeout: 8000 },
-    );
-    if (!data?.message_id) throw new Error('Missing Messenger send receipt');
-    replyConfirmed = true;
+    const formatted = `Automated reply · ${reply.trim() || fallback}`.slice(0, 2000);
+    const send = async (text: string) => {
+      const { data } = await axios.post(
+        `https://graph.facebook.com/${encodeURIComponent(version)}/${encodeURIComponent(event.pageId)}/messages`,
+        { recipient: { id: event.senderId }, messaging_type: 'RESPONSE', message: { text } },
+        { headers: { Authorization: `Bearer ${page.accessToken}` }, timeout: 8000 },
+      );
+      if (!data?.message_id) throw new Error('Missing Messenger send receipt');
+      replyConfirmed = true;
+    };
+    let text = formatted;
+    if (ngogo) text = await sendNgogoDirectMessage('facebook', event.senderId, formatted, send);
+    else await send(formatted);
     await supabaseFallbackService.updateInboundMessage(event.id, { status: 'sent', reply: text, error: null });
   } catch (error) {
     if (replyConfirmed) {

@@ -54,21 +54,24 @@ test('only a fresh, correctly addressed, newly stored DM can trigger a reply', a
 
 test('only a new visitor comment triggers its callback and supplies its timestamp', async () => {
   const saved = new Set<string>();
-  const replies: number[] = [];
+  const replies: { timestamp: number; isTopLevel: boolean }[] = [];
   const now = Math.floor(Date.now() / 1000);
-  const change = (id: string, from = 'visitor', verb = 'add') => ({ field: 'feed', value: {
+  const change = (id: string, from = 'visitor', verb = 'add', parentId = 'post') => ({ field: 'feed', value: {
     item: 'comment', comment_id: id, message: 'What size do I need?', from: { id: from }, verb, created_time: now,
+    post_id: 'post', parent_id: parentId,
   } });
   await storeFacebookPageEvents({ entry: [{ id: 'page', changes: [change('fresh'), change('fresh'),
-    change('self', 'page'), change('edit', 'visitor', 'edited')] }] }, {
+    change('nested', 'visitor', 'add', 'fresh'), change('self', 'page'), change('edit', 'visitor', 'edited')] }] }, {
     findOwner: async () => 'owner',
     reserve: async event => {
       if (saved.has(event.id)) return false;
       saved.add(event.id);
       return true;
     },
-    onNewComment: async event => { if (event.timestamp) replies.push(event.timestamp); },
+    onNewComment: async event => { if (event.timestamp) replies.push({ timestamp: event.timestamp, isTopLevel: event.isTopLevel }); },
   });
-  assert.deepEqual(replies, [now * 1000]);
-  assert.deepEqual([...saved], ['facebook_page_comment_page_fresh']);
+  assert.deepEqual(replies, [
+    { timestamp: now * 1000, isTopLevel: true }, { timestamp: now * 1000, isTopLevel: false },
+  ]);
+  assert.deepEqual([...saved], ['facebook_page_comment_page_fresh', 'facebook_page_comment_page_nested']);
 });

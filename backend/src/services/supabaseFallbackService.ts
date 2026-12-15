@@ -717,6 +717,30 @@ class SupabaseFallbackService {
     return Array.isArray(rows) ? rows : [];
   }
 
+  async hasSentDirectMessageReply(channel: 'facebook' | 'instagram', ownerId: string, accountId: string, senderId: string) {
+    const rows = await this.request<Array<{ id: string }>>('GET', 'dott_inbound_messages', {
+      timeoutMs: 2000,
+      params: {
+        select: 'id',
+        channel: `eq.${channel}`,
+        message_type: 'eq.dm',
+        sender_id: `eq.${senderId}`,
+        status: 'eq.sent',
+        'payload->>ownerId': `eq.${ownerId}`,
+        'payload->>accountId': `eq.${accountId}`,
+        limit: 1,
+      },
+    });
+    return rows.length > 0;
+  }
+
+  async releaseNgogoOpeningReply(id: string) {
+    await this.request('DELETE', 'dott_inbound_messages', {
+      params: { id: `eq.${id}`, channel: 'eq.ngogo_opening_reply', status: 'eq.pending' },
+      prefer: 'return=minimal',
+    });
+  }
+
   async saveInstagramAutoResponsePreference(userId: string, enabled: boolean) {
     await this.request('POST', 'dott_inbound_messages', {
       params: { on_conflict: 'id' },

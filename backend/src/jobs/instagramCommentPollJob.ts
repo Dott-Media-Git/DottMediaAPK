@@ -15,7 +15,7 @@ import { pickFallbackReply } from '../services/fallbackReplyLibrary';
 import { pollDottiInstagramComments, routesToDottiInstagramCommentPoller } from '../services/dottiInstagramCommentService';
 import { DOTT_ENERGY_OWNER_ID, DOTT_ENERGY_INSTAGRAM_ID, DOTT_ENERGY_HANDLE, dottEnergyRepliesSince } from '../services/dottEnergyReplyScope';
 import { replyToDottEnergyMetaComment } from '../services/dottEnergyReplyService';
-import { generateNgogoReply, ngogoRepliesSince, NGOGO_REPLY_INSTAGRAM_ID } from '../services/ngogoReplyService';
+import { generateNgogoReply, ngogoRepliesSince, NGOGO_REPLY_INSTAGRAM_ID, withNgogoWhatsApp } from '../services/ngogoReplyService';
 
 const GRAPH_VERSION = process.env.META_GRAPH_VERSION ?? 'v19.0';
 const enabled = process.env.IG_COMMENT_POLL_ENABLED !== 'false';
@@ -160,6 +160,7 @@ const processComment = async (comment: CommentItem, target: PollTarget) => {
       }
       const url = `https://graph.instagram.com/${GRAPH_VERSION}/${commentId}/replies`;
       if (ngogoSince) {
+        reply = withNgogoWhatsApp(reply);
         const sent = await axios.post(url, { message: reply },
           { headers: { Authorization: `Bearer ${target.accessToken}` }, timeout: 15000 });
         if (!sent.data?.id) throw new Error('Instagram did not confirm the comment reply');

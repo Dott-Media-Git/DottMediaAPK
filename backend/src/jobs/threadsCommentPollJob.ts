@@ -9,7 +9,7 @@ import { optedInAfter, replyIsAfterOptIn } from '../services/threadsReplyEligibi
 import { pickFallbackReply } from '../services/fallbackReplyLibrary';
 import { DOTT_ENERGY_OWNER_ID, DOTT_ENERGY_THREADS_ID, DOTT_ENERGY_HANDLE, dottEnergyRepliesSince } from '../services/dottEnergyReplyScope';
 import { generateDottEnergyReply } from '../services/dottEnergyReplyService';
-import { generateNgogoReply, ngogoRepliesSince, NGOGO_REPLY_OWNER_ID, NGOGO_REPLY_THREADS_ID, NGOGO_REPLY_USERNAME } from '../services/ngogoReplyService';
+import { generateNgogoReply, ngogoRepliesSince, NGOGO_REPLY_OWNER_ID, NGOGO_REPLY_THREADS_ID, NGOGO_REPLY_USERNAME, withNgogoWhatsApp } from '../services/ngogoReplyService';
 
 const GRAPH_VERSION = process.env.THREADS_GRAPH_VERSION ?? 'v1.0';
 const GRAPH_BASE_URL = process.env.THREADS_GRAPH_BASE_URL ?? 'https://graph.threads.net';
@@ -230,13 +230,14 @@ export const processReply = async (reply: ReplyItem, threadId: string, target: P
       if ('storageId' in reserved && reserved.storageId) await supabaseFallbackService.updateInboundMessage(reserved.storageId, { status: 'skipped' });
       return;
     }
-    await replyToThreadsComment(reserved.replyId, response, {
+    const sentText = ngogo ? withNgogoWhatsApp(response) : response;
+    await replyToThreadsComment(reserved.replyId, sentText, {
       accountId: target.accountId,
       accessToken: target.accessToken,
       requireReceipt: Boolean(ngogo),
     });
     if (reserved.docRef) await upsertReplyStatus(reserved.docRef, 'sent');
-    else if ('storageId' in reserved && reserved.storageId) await supabaseFallbackService.updateInboundMessage(reserved.storageId, { status: 'sent', reply: response });
+    else if ('storageId' in reserved && reserved.storageId) await supabaseFallbackService.updateInboundMessage(reserved.storageId, { status: 'sent', reply: sentText });
   } catch (error) {
     if (reserved.docRef) await upsertReplyStatus(reserved.docRef, 'failed', (error as Error).message);
     else if ('storageId' in reserved && reserved.storageId) await supabaseFallbackService.updateInboundMessage(reserved.storageId, { status: 'failed', error: 'Reply failed' });

@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { createHash } from 'node:crypto';
 import { generateContextualSocialReply, removeContactDetails } from './dottiInstagramCommentService.js';
 import { isInMessengerReplyWindow, type FacebookPageComment } from './facebookPageWebhook.js';
 import { supabaseFallbackService } from './supabaseFallbackService.js';
@@ -9,6 +10,7 @@ export const NGOGO_REPLY_PAGE_ID = '1524692024050153';
 export const NGOGO_REPLY_INSTAGRAM_ID = '28534542979575439';
 export const NGOGO_REPLY_INSTAGRAM_PROFESSIONAL_ID = '17841480875715608';
 export const NGOGO_REPLY_THREADS_ID = '40498901979708524';
+const WHATSAPP_LINE = '\n(or WhatsApp +256 775442799)';
 
 export function ngogoRepliesSince() {
   const timestamp = Date.parse(process.env.NGOGO_AUTO_REPLY_FROM ?? '');
@@ -50,6 +52,45 @@ export async function generateNgogoReply(text: string, type: 'message' | 'commen
   }
 }
 
+export function withNgogoWhatsApp(reply: string) {
+  return `${reply.trim().slice(0, 500 - WHATSAPP_LINE.length).trimEnd()}${WHATSAPP_LINE}`;
+}
+
+export async function sendNgogoDirectMessage(
+  platform: 'instagram' | 'facebook', senderId: string, reply: string,
+  send: (text: string) => Promise<void>,
+) {
+  const accountId = platform === 'instagram' ? NGOGO_REPLY_INSTAGRAM_ID : NGOGO_REPLY_PAGE_ID;
+  const key = createHash('sha256').update(`${accountId}:${senderId}`).digest('hex');
+  const id = `ngogo_opening_reply_${platform}_${key}`;
+  let includeWhatsApp = false;
+  try {
+    if (!(await supabaseFallbackService.hasSentDirectMessageReply(platform, NGOGO_REPLY_OWNER_ID, accountId, senderId))) {
+      includeWhatsApp = await supabaseFallbackService.reserveInboundMessage({
+        id, channel: 'ngogo_opening_reply', senderId: NGOGO_REPLY_OWNER_ID, status: 'pending',
+      });
+    }
+  } catch {
+    console.warn('[ngogo-replies] Could not verify opening reply history', { platform });
+  }
+
+  const text = includeWhatsApp ? withNgogoWhatsApp(reply) : reply;
+  try {
+    await send(text);
+  } catch (error) {
+    const status = axios.isAxiosError(error) ? error.response?.status : (error as { httpStatus?: number } | null)?.httpStatus;
+    // Keep the reservation when a timeout or missing delivery receipt makes the outcome uncertain.
+    if (includeWhatsApp && status && status >= 400 && status < 500 && status !== 408) {
+      await supabaseFallbackService.releaseNgogoOpeningReply(id).catch(() => undefined);
+    }
+    throw error;
+  }
+  if (includeWhatsApp) {
+    await supabaseFallbackService.updateInboundMessage(id, { status: 'sent' }).catch(() => undefined);
+  }
+  return text;
+}
+
 export async function replyToNgogoPageComment(event: FacebookPageComment) {
   const since = ngogoRepliesSince();
   if (process.env.NGOGO_FACEBOOK_COMMENTS_ENABLED !== 'true' || event.ownerId !== NGOGO_REPLY_OWNER_ID ||
@@ -59,11 +100,12 @@ export async function replyToNgogoPageComment(event: FacebookPageComment) {
     const stored = await supabaseFallbackService.getSocialAccounts(event.ownerId, { includePrivate: true });
     const account = stored?.socialAccounts?.facebook as { pageId?: string; accessToken?: string } | undefined;
     if (account?.pageId !== event.pageId || !account.accessToken) return;
-    const reply = await generateNgogoReply(event.message, 'comment');
-    if (!reply) {
+    const generated = await generateNgogoReply(event.message, 'comment');
+    if (!generated) {
       await supabaseFallbackService.updateInboundMessage(event.id, { status: 'skipped' });
       return;
     }
+    const reply = event.isTopLevel ? withNgogoWhatsApp(generated) : generated;
     const version = process.env.META_GRAPH_VERSION ?? 'v25.0';
     const response = await axios.post(`https://graph.facebook.com/${version}/${encodeURIComponent(event.commentId)}/comments`,
       { message: reply }, { headers: { Authorization: `Bearer ${account.accessToken}` }, timeout: 10000 });

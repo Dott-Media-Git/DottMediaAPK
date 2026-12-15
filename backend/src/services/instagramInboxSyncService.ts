@@ -3,7 +3,7 @@ import admin from 'firebase-admin';
 import { firestore } from '../db/firestore';
 import { generateDirectMessageReply, InstagramDmDeliveryError, replyToInstagramLoginMessage, replyToInstagramMessage } from './autoReplyService';
 import { DOTT_ENERGY_OWNER_ID, DOTT_ENERGY_INSTAGRAM_ID, DOTT_ENERGY_HANDLE, dottEnergyRepliesSince } from './dottEnergyReplyScope';
-import { ngogoRepliesSince, NGOGO_REPLY_INSTAGRAM_ID, NGOGO_REPLY_USERNAME } from './ngogoReplyService';
+import { ngogoRepliesSince, NGOGO_REPLY_INSTAGRAM_ID, NGOGO_REPLY_USERNAME, sendNgogoDirectMessage } from './ngogoReplyService';
 import { isCarmarketOwner, recentInstagramTurns } from './carmarketDmReply';
 import { isOptOutText, recordOptOutIfRequested } from './outreachConsentService';
 import {
@@ -314,13 +314,14 @@ export async function syncInstagramInboxForUser(
           await supabaseFallbackService.updateInboundMessage(storageId, { status: 'disabled' }).catch(() => undefined);
           continue;
         }
-        if (isInstagramLogin(account)) {
-          await replyToInstagramLoginMessage(senderId, reply, account.accessToken);
-        } else {
-          await replyToInstagramMessage(senderId, reply, { accessToken: account.accessToken, igBusinessId: account.accountId, pageId: account.pageId });
-        }
-        if (firestoreRef) await firestoreRef.set({ replyStatus: 'sent', replyText: reply, replyAt: admin.firestore.FieldValue.serverTimestamp(), updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
-        await supabaseFallbackService.updateInboundMessage(storageId, { status: 'sent', reply }).catch(() => undefined);
+        const send = (body: string) => isInstagramLogin(account)
+          ? replyToInstagramLoginMessage(senderId, body, account.accessToken)
+          : replyToInstagramMessage(senderId, body, { accessToken: account.accessToken, igBusinessId: account.accountId, pageId: account.pageId });
+        let sentText = reply;
+        if (ngogoSince) sentText = await sendNgogoDirectMessage('instagram', senderId, reply, send);
+        else await send(reply);
+        if (firestoreRef) await firestoreRef.set({ replyStatus: 'sent', replyText: sentText, replyAt: admin.firestore.FieldValue.serverTimestamp(), updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        await supabaseFallbackService.updateInboundMessage(storageId, { status: 'sent', reply: sentText }).catch(() => undefined);
         replied += 1;
       } catch (error) {
         const messageText = safeError(error);
