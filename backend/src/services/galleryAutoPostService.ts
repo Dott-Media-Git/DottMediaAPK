@@ -34,6 +34,7 @@ export type GalleryJob = GalleryInput & {
   nextRunAt: number | null;
   runToken: string | null;
   runStartedAt: number | null;
+  runSize?: number | null;
   lastRunAt: number | null;
   lastResults: GalleryResult[];
   error: string | null;
@@ -51,10 +52,23 @@ type Dependencies = {
   store: GalleryStore;
   continueOnFailure?: boolean;
   connected: (userId: string) => Promise<GalleryPlatform[]>;
-  publish: (userId: string, platform: GalleryPlatform, asset: GalleryAsset, caption: string) => Promise<GalleryResult>;
   now?: () => number;
-};
+} & ({
+  publish: (userId: string, platform: GalleryPlatform, asset: GalleryAsset, caption: string) => Promise<GalleryResult>;
+  carousel?: never;
+} | {
+  publish?: never;
+  carousel: {
+    size: number;
+    publish: (userId: string, platform: GalleryPlatform, assets: GalleryAsset[], caption: string) => Promise<GalleryResult>;
+  };
+});
 const STALE_RUN_MS = 30 * 60 * 1000;
+
+function advanceRotation(job: GalleryJob, count: number) {
+  const next = job.cursor + count;
+  return { cursor: next % job.assets.length, cycles: job.cycles + Math.floor(next / job.assets.length) };
+}
 
 export class GalleryAutoPostService {
   private now: () => number;
@@ -116,11 +130,10 @@ export class GalleryAutoPostService {
       if (current.active) return current;
       if (current.runToken) throw Object.assign(new Error('A post is still finishing. Please try again shortly.'), { status: 409 });
       // A crashed worker may have published the current item before it stopped.
-      // Skip that uncertain item when the owner explicitly resumes.
+      // Skip the claimed batch when the owner explicitly resumes. Older runs claimed one item.
       const uncertain = current.error?.startsWith('Posting was interrupted.') ?? false;
-      const cursor = uncertain ? (current.cursor + 1) % current.assets.length : current.cursor;
-      return { ...current, active: true, cursor,
-        cycles: current.cycles + (uncertain && cursor === 0 ? 1 : 0), nextRunAt: now, error: null };
+      return { ...current, ...(uncertain ? advanceRotation(current, current.runSize ?? 1) : {}),
+        active: true, runSize: null, nextRunAt: now, error: null };
     });
     if (!resumed) throw Object.assign(new Error('Nature rotation was not found.'), { status: 404 });
     return resumed;
@@ -139,8 +152,9 @@ export class GalleryAutoPostService {
     const runToken = randomUUID();
     const now = this.now();
     const job = await this.dependencies.store.update(userId, current => {
-      if (!current?.active || current.runToken || current.nextRunAt == null || current.nextRunAt > now) return current;
-      return { ...current, runToken, runStartedAt: now, lastResults: [] };
+      if (!current?.active || !current.assets.length || current.runToken || current.nextRunAt == null || current.nextRunAt > now) return current;
+      const runSize = Math.min(this.dependencies.carousel?.size ?? 1, current.assets.length);
+      return { ...current, runToken, runStartedAt: now, runSize, lastResults: [] };
     });
     if (!job || job.runToken !== runToken) return;
     const results: GalleryResult[] = [];
@@ -148,10 +162,13 @@ export class GalleryAutoPostService {
     let platformFailed = false;
     try {
       const asset = job.assets[job.cursor];
+      const assets = Array.from({ length: job.runSize ?? 1 }, (_, index) => job.assets[(job.cursor + index) % job.assets.length]);
       for (const platform of compatiblePlatforms(asset.kind, job.platforms)) {
         const current = await this.dependencies.store.get(userId);
         if (!current?.active || current.runToken !== runToken) break;
-        const result = await this.dependencies.publish(userId, platform, asset, job.caption);
+        const result = this.dependencies.carousel
+          ? await this.dependencies.carousel.publish(userId, platform, assets, job.caption)
+          : await this.dependencies.publish(userId, platform, asset, job.caption);
         results.push(result);
         await this.dependencies.store.update(userId, current => current?.runToken === runToken
           ? { ...current, lastResults: [...results] } : current);
@@ -166,11 +183,9 @@ export class GalleryAutoPostService {
     await this.dependencies.store.update(userId, current => {
       if (current?.runToken !== runToken) return current;
       const active = current.active && (!error || (this.dependencies.continueOnFailure === true && platformFailed));
-      const nextCursor = (job.cursor + 1) % job.assets.length;
-      return { ...current, active, cursor: nextCursor,
-        cycles: job.cycles + (nextCursor === 0 ? 1 : 0),
+      return { ...current, active, ...advanceRotation(job, job.runSize ?? 1),
         nextRunAt: active ? finishedAt + job.intervalHours * 3600000 : null,
-        lastRunAt: finishedAt, lastResults: results, error, runToken: null, runStartedAt: null };
+        lastRunAt: finishedAt, lastResults: results, error, runToken: null, runStartedAt: null, runSize: null };
     });
   }
 }

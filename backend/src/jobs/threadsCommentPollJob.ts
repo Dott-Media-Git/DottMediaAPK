@@ -19,7 +19,7 @@ const threadLimit = Math.max(Number(process.env.THREADS_COMMENT_THREAD_LIMIT ?? 
 const replyLimit = Math.max(Number(process.env.THREADS_COMMENT_LIMIT ?? 25), 1);
 const windowHours = Math.max(Number(process.env.THREADS_COMMENT_WINDOW_HOURS ?? 24), 1);
 
-type ThreadItem = { id: string; timestamp?: string; is_reply?: boolean };
+type ThreadItem = { id: string; timestamp?: string; is_reply?: boolean; text?: string };
 type ReplyItem = {
   id: string;
   text?: string;
@@ -105,7 +105,7 @@ const canCheckAiUsage = async (userId: string) => {
 const fetchRecentThreads = async (target: PollTarget) => {
   const response = await axios.get(`${GRAPH_BASE_URL}/${GRAPH_VERSION}/${target.accountId}/threads`, {
     params: {
-      fields: 'id,timestamp,is_reply',
+      fields: target.userId === NGOGO_REPLY_OWNER_ID ? 'id,timestamp,is_reply,text' : 'id,timestamp,is_reply',
       limit: threadLimit,
       access_token: target.accessToken,
     },
@@ -201,7 +201,7 @@ const reserveReply = async (reply: ReplyItem, threadId: string, target: PollTarg
   }
 };
 
-export const processReply = async (reply: ReplyItem, threadId: string, target: PollTarget) => {
+export const processReply = async (reply: ReplyItem, threadId: string, target: PollTarget, threadText?: string) => {
   const reserved = await reserveReply(reply, threadId, target);
   if (!reserved) return;
 
@@ -213,7 +213,7 @@ export const processReply = async (reply: ReplyItem, threadId: string, target: P
     const fallback = target.userId === 'ouwaugr76lhdQ6IJbTuoCK9yMV93'
       ? pickFallbackReply({ channel: 'threads', kind: 'comment', profile: 'ngogo' })
       : 'Thank you for your comment! We appreciate your interest.';
-    const response = ngogo ? await generateNgogoReply(reserved.text, 'comment')
+    const response = ngogo ? await generateNgogoReply(reserved.text, 'comment', { post: threadText })
       : energy ? await generateDottEnergyReply(reserved.text, 'comment') : await canCheckAiUsage(target.userId)
       ? await generateReply(reserved.text, 'threads', target.userId, 'comment',
           { accountId: target.accountId, username: target.username }, { neutralUnknown: true })
@@ -321,7 +321,7 @@ export const pollThreadsCommentsOnce = async () => {
       for (const thread of threads) {
         const replies = await fetchReplies(thread.id, target.accessToken);
         for (const reply of replies) {
-          await processReply(reply, thread.id, target);
+          await processReply(reply, thread.id, target, thread.text);
         }
       }
     } catch (error) {

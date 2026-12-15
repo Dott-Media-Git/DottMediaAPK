@@ -157,7 +157,7 @@ export function GalleryAutoPost({ assets, uploading }: { assets: MediaLibraryAss
       <Text style={styles.title}>Auto-post your gallery</Text>
       {nature ? <View style={{ gap: 8 }}>
         <Text style={styles.status}>Ngogo nature rotation: {nature.active ? 'Active' : 'Stopped'}</Text>
-        <Text style={styles.copy}>{nature.count} photos · Every 2 hours · Instagram and Threads</Text>
+        <Text style={styles.copy}>{nature.count} photos{nature.photosPerPost ? ` · ${nature.photosPerPost} per post` : ''} · Every 2 hours · Instagram and Threads</Text>
         {nature.nextRunAt ? <Text style={styles.copy}>Next post: {new Date(nature.nextRunAt).toLocaleString()}</Text> : null}
         {nature.error ? <Text style={styles.error}>Rotation paused: {postingErrorMessage(nature.error)}</Text> : null}
         <DMButton title={nature.active ? 'Stop nature rotation' : 'Resume nature rotation'} style={styles.button}

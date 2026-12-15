@@ -4,6 +4,7 @@ import { supabaseFallbackService } from './supabaseFallbackService';
 
 const USER_ID = 'ouwaugr76lhdQ6IJbTuoCK9yMV93';
 const USERNAME = 'ngogo_safari_lodge';
+export const NGOGO_NATURE_PHOTOS_PER_POST = 5;
 const captions = [
   'Every adventure begins with a little wonder. 🌿✨ Discover Uganda and make Ngogo Safari Lodge part of your next getaway. 📩 Message us to plan your stay.\n\n#NgogoSafariLodge #ExploreUganda #UgandaSafari #VisitUganda #TravelUganda',
   'Make room for moments you will remember. 🌅🌿 Experience the beauty of Uganda with Ngogo Safari Lodge. 📩 Get in touch to plan your visit.\n\n#NgogoSafariLodge #ExploreUganda #UgandaTravel #SafariMoments #VisitUganda',
@@ -25,8 +26,11 @@ export const ngogoNatureService = new GalleryAutoPostService({
   store,
   continueOnFailure: true,
   connected: userId => autoPostService.galleryConnectedPlatforms(userId),
-  publish: (userId, platform, asset) => {
-    const index = Number.parseInt(asset.id.replace(/\D/g, ''), 10) || 0;
-    return autoPostService.publishGalleryAsset(userId, platform, asset, captions[index % captions.length], USERNAME);
+  carousel: {
+    size: NGOGO_NATURE_PHOTOS_PER_POST,
+    publish: (userId, platform, assets) => {
+      const index = Number.parseInt(assets[0].id.replace(/\D/g, ''), 10) || 0;
+      return autoPostService.publishGalleryAssets(userId, platform, assets, captions[index % captions.length], USERNAME);
+    },
   },
 });

@@ -12,8 +12,6 @@ import {
   serializeInstagramMessage,
 } from './instagramInboxService';
 import { supabaseFallbackService } from './supabaseFallbackService';
-import { pickFallbackReply } from './fallbackReplyLibrary';
-import { replyWithDeadline } from './replyWithDeadline';
 
 const NGOGO_USER_ID = 'ouwaugr76lhdQ6IJbTuoCK9yMV93';
 
@@ -300,15 +298,12 @@ export async function syncInstagramInboxForUser(
           await supabaseFallbackService.updateInboundMessage(storageId, { status: 'expired', error: 'Reply window expired' });
           continue;
         }
-        const generated = generateDirectMessageReply(text, 'instagram', userId, {
+        const reply = await generateDirectMessageReply(text, 'instagram', userId, {
           accountId: account.accountId, username: account.username,
         }, {
           senderId, storageId,
-          turns: carmarket ? recentInstagramTurns(messages, message, row => isMessageFromAccount(row, account)) : undefined,
+          turns: carmarket || ngogoSince ? recentInstagramTurns(messages, message, row => isMessageFromAccount(row, account)) : undefined,
         });
-        const reply = durableReservation && userId === NGOGO_USER_ID && !ngogoSince
-          ? await replyWithDeadline(generated, pickFallbackReply({ channel: 'instagram', kind: 'message', profile: 'ngogo' }), 10000)
-          : await generated;
         if (!(await getInstagramAutoResponseEnabledForAccount(userId, [account.accountId, account.username ?? '']))) {
           if (firestoreRef) await firestoreRef.set({ replyStatus: 'disabled', replyAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
           await supabaseFallbackService.updateInboundMessage(storageId, { status: 'disabled' }).catch(() => undefined);

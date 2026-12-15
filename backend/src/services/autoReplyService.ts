@@ -172,6 +172,19 @@ const getReplyProfile = async (userId?: string, identity?: ReplyAccountIdentity)
   }
 };
 
+async function loadDirectMessageTurns(platform: 'instagram' | 'facebook', userId: string, accountId: string | undefined, history: DmHistory) {
+  if (history.turns) return history.turns;
+  if (!accountId || !history.senderId) return [];
+  const rows = await supabaseFallbackService.listRecentDirectMessages(platform, userId, accountId, history.senderId);
+  return rows.reverse().flatMap(row => {
+    if (row.id === history.storageId) return [];
+    const turns: DmTurn[] = [];
+    if (row.message) turns.push({ role: 'customer', text: row.message });
+    if (row.status === 'sent' && row.reply) turns.push({ role: 'business', text: row.reply.replace(/^Automated reply · /, '') });
+    return turns;
+  });
+}
+
 export async function generateDirectMessageReply(
   message: string,
   platform: 'instagram' | 'facebook',
@@ -179,9 +192,14 @@ export async function generateDirectMessageReply(
   identity: ReplyAccountIdentity,
   history: DmHistory,
 ) {
+  const accountId = platform === 'facebook' ? identity.pageId : identity.accountId;
   if (userId === NGOGO_REPLY_OWNER_ID && ngogoRepliesSince() &&
-      (platform === 'instagram' ? identity.accountId === NGOGO_REPLY_INSTAGRAM_ID : identity.pageId === NGOGO_REPLY_PAGE_ID)) {
-    const reply = await generateNgogoReply(message, 'message');
+      accountId === (platform === 'instagram' ? NGOGO_REPLY_INSTAGRAM_ID : NGOGO_REPLY_PAGE_ID)) {
+    const turns = await loadDirectMessageTurns(platform, userId, accountId, history).catch(() => {
+      console.warn('[ngogo-replies] Could not load recent DM context', { platform });
+      return [];
+    });
+    const reply = await generateNgogoReply(message, 'message', { turns });
     if (!reply) throw new Error('Ngogo message did not need an automatic reply.');
     return reply;
   }
@@ -192,25 +210,13 @@ export async function generateDirectMessageReply(
     return reply;
   }
   if (!userId || !isCarmarketOwner(userId)) return generateReply(message, platform, userId, 'message', identity);
-  const accountId = platform === 'facebook' ? identity.pageId : identity.accountId;
   const enabled = aiRepliesEnabled();
   const model = process.env.CARMARKET_DM_MODEL?.trim() || (
     config.assistantAI.provider === 'nvidia' ? 'minimaxai/minimax-m3.1-flash' : config.assistantAI.model
   );
   if (!enabled) console.warn('[carmarket-dm] AI provider disabled or unconfigured', { platform });
   return generateCarmarketDmReply(message, {
-    readHistory: async () => {
-      if (history.turns) return history.turns;
-      if (!accountId || !history.senderId) return [];
-      const rows = await supabaseFallbackService.listRecentDirectMessages(platform, userId, accountId, history.senderId);
-      return rows.reverse().flatMap(row => {
-        if (row.id === history.storageId) return [];
-        const turns: DmTurn[] = [];
-        if (row.message) turns.push({ role: 'customer', text: row.message });
-        if (row.status === 'sent' && row.reply) turns.push({ role: 'business', text: row.reply.replace(/^Automated reply · /, '') });
-        return turns;
-      });
-    },
+    readHistory: () => loadDirectMessageTurns(platform, userId, accountId, history),
     loadListings: getCarmarketPublicListings,
     complete: enabled ? async messages => {
       // Use the existing owner-managed billing scope. Its exemption is checked

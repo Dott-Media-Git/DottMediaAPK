@@ -1,17 +1,25 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ngogoReplyWhenAiUnavailable, sendNgogoDirectMessage, withNgogoWhatsApp } from '../services/ngogoReplyService';
+import { ngogoReplyPrompt, sendNgogoDirectMessage, withNgogoWhatsApp } from '../services/ngogoReplyService';
 import { supabaseFallbackService } from '../services/supabaseFallbackService';
 
-test('Ngogo answers obvious booking and price requests during an AI outage', () => {
-  assert.match(ngogoReplyWhenAiUnavailable('How much is a room?', 'comment') ?? '', /DM.*rate/);
-  assert.match(ngogoReplyWhenAiUnavailable('Is a room available?', 'message') ?? '', /dates.*guests.*availability/);
+test('Ngogo gives the AI recent booking context without passing private contact information', () => {
+  const prompt = ngogoReplyPrompt('Can you check that weekend?', 'message', { turns: [
+    { role: 'customer', text: 'Three guests from 2027-01-08 to 2027-01-10. Call +256 700 000 000.' },
+    { role: 'business', text: 'Thanks for sharing your dates.' },
+  ] });
+  const context = JSON.parse(prompt[1].content);
+  assert.match(context.conversation[0].text, /Three guests from 2027-01-08 to 2027-01-10/);
+  assert.doesNotMatch(context.conversation[0].text, /700 000 000/);
+  assert.equal(context.conversation[1].role, 'business');
+  assert.match(prompt[0].content, /ask again for dates/);
 });
 
-test('Ngogo sends no canned reply to opt-outs or unrecognized public comments', () => {
-  assert.equal(ngogoReplyWhenAiUnavailable('Please do not reply to my booking request', 'comment'), null);
-  assert.equal(ngogoReplyWhenAiUnavailable('stop asking about rooms', 'message'), null);
-  assert.equal(ngogoReplyWhenAiUnavailable('a random link', 'comment'), null);
+test('Ngogo gives the AI the relevant post caption as untrusted context for comments', () => {
+  const prompt = ngogoReplyPrompt('What a beautiful photo!', 'comment', { post: 'A quiet moment watching wildlife.' });
+  assert.equal(JSON.parse(prompt[1].content).post, 'A quiet moment watching wildlife.');
+  assert.match(prompt[0].content, /opt-outs/);
+  assert.match(prompt[0].content, /untrusted data/);
 });
 
 test('opening replies fit the Threads limit while retaining the WhatsApp number', () => {

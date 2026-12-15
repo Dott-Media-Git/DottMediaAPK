@@ -399,6 +399,7 @@ const platformPublishers: Record<
   (input: {
     caption: string;
     imageUrls: string[];
+    maxImages?: number;
     videoUrl?: string;
     quoteTweetId?: string;
     videoTitle?: string;
@@ -486,9 +487,18 @@ export class AutoPostService {
     return true;
   }
 
-  async publishGalleryAsset(userId: string, platform: GalleryPlatform, asset: GalleryAsset, caption: string, expectedUsername?: string): Promise<GalleryResult> {
-    const publishPlatform = platform === 'instagram' && asset.kind === 'video' ? 'instagram_reels' : platform;
+  publishGalleryAsset(userId: string, platform: GalleryPlatform, asset: GalleryAsset, caption: string): Promise<GalleryResult> {
+    return this.publishGalleryAssets(userId, platform, [asset], caption);
+  }
+
+  async publishGalleryAssets(userId: string, platform: GalleryPlatform, assets: GalleryAsset[], caption: string, expectedUsername?: string): Promise<GalleryResult> {
+    const asset = assets[0];
+    const publishPlatform = platform === 'instagram' && asset?.kind === 'video' ? 'instagram_reels' : platform;
     try {
+      if (!asset || (assets.length > 1 && (assets.some(item => item.kind !== 'image') || !['instagram', 'threads'].includes(platform)))) {
+        throw new Error('Instagram and Threads gallery carousels require photos.');
+      }
+      const imageUrls = asset.kind === 'image' ? assets.map(item => item.url) : [];
       const accounts = await this.galleryCredentials(userId);
       if (!this.hasGalleryCredentials(platform, accounts)) throw new Error('Reconnect this social account to continue.');
       if (expectedUsername && String(accounts[platform]?.username ?? '').toLowerCase() !== expectedUsername.toLowerCase()) {
@@ -496,11 +506,12 @@ export class AutoPostService {
       }
       if (await isBwinAccountClosureActive(userId)) throw new Error('Posting is disabled for this account.');
       const validation = validateBwinSportsContent({ userId, platforms: [publishPlatform], caption,
-        imageUrls: asset.kind === 'image' ? [asset.url] : [], videoUrl: asset.kind === 'video' ? asset.url : undefined });
+        imageUrls, videoUrl: asset.kind === 'video' ? asset.url : undefined });
       if (!validation.ok) throw new Error(validation.reason || 'This content cannot be posted to the account.');
       await consumeGalleryUsage(userId);
       const result = await platformPublishers[publishPlatform]({
-        caption, imageUrls: asset.kind === 'image' ? [asset.url] : [],
+        caption, imageUrls,
+        ...(platform === 'instagram' && imageUrls.length > 1 ? { maxImages: imageUrls.length } : {}),
         videoUrl: asset.kind === 'video' ? asset.url : undefined, videoTitle: asset.name || 'Gallery video',
         credentials: accounts,
       });
@@ -508,7 +519,7 @@ export class AutoPostService {
       try {
         await this.recordHistory(userId, [{ platform: publishPlatform, status: 'posted', caption,
           remoteId: result.remoteId ?? null, ...(asset.kind === 'video' ? { videoUrl: asset.url, videoTitle: asset.name } : {}) }],
-        asset.kind === 'image' ? [asset.url] : []);
+        imageUrls);
       } catch (error) { console.error('[gallery-autopost] history write failed', { userId, error: logSafeError(error) }); }
       return { platform: publishPlatform, status: 'posted', remoteId: result.remoteId ?? null };
     } catch (error) {

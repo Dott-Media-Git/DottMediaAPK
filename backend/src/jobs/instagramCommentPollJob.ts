@@ -119,7 +119,7 @@ const upsertReplyStatus = async (
   await docRef.update(update);
 };
 
-const processComment = async (comment: CommentItem, target: PollTarget) => {
+const processComment = async (comment: CommentItem, target: PollTarget, postCaption?: string) => {
   const commentId = comment.id;
   const text = comment.text?.trim();
   const fromId = comment.from?.id;
@@ -144,7 +144,7 @@ const processComment = async (comment: CommentItem, target: PollTarget) => {
         profile: target.userId === NGOGO_USER_ID ? 'ngogo' : 'shecare' });
       let reply: string | null;
       if (ngogoSince) {
-        reply = await generateNgogoReply(text, 'comment');
+        reply = await generateNgogoReply(text, 'comment', { post: postCaption });
       } else {
         let timeout: NodeJS.Timeout | undefined;
         try {
@@ -344,11 +344,11 @@ const pollClientInstagramComments = async () => {
 
   for (const target of targets) {
     try {
-      const media = await fetchRecentMedia(target.igBusinessId, target.accessToken, target.instagramLogin);
+      const media = await fetchRecentMedia(target.igBusinessId, target.accessToken, target.instagramLogin, target.userId === NGOGO_USER_ID);
       for (const item of media) {
         const comments = await fetchComments(item.id, target.accessToken, target.instagramLogin);
         for (const comment of comments) {
-          await processComment(comment, target);
+          await processComment(comment, target, item.caption);
         }
       }
     } catch (error) {

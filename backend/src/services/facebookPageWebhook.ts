@@ -5,7 +5,7 @@ export type FacebookPageMessage = {
   id: string; pageId: string; ownerId: string; senderId: string; message: string; timestamp: number;
 };
 export type FacebookPageComment = {
-  id: string; commentId: string; pageId: string; ownerId: string; message: string; timestamp?: number; isTopLevel: boolean;
+  id: string; commentId: string; pageId: string; ownerId: string; message: string; timestamp?: number; isTopLevel: boolean; postText?: string;
 };
 
 export function isInMessengerReplyWindow(timestamp: number, now = Date.now()) {
@@ -37,7 +37,8 @@ export async function storeFacebookPageEvents(body: any, dependencies: {
         const timestamp = created > 1e12 ? created : created * 1000;
         await dependencies.onNewComment?.({ id: recordId, commentId: id, ownerId, pageId,
           message: String(value.message), timestamp: timestamp || undefined,
-          isTopLevel: !value.parent_id || String(value.parent_id) === String(value.post_id ?? '') });
+          isTopLevel: !value.parent_id || String(value.parent_id) === String(value.post_id ?? ''),
+          postText: typeof value.post?.message === 'string' ? value.post.message : undefined });
       }
     }
     for (const event of entry.messaging ?? []) {

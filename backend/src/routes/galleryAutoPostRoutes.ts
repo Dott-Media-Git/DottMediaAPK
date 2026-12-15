@@ -12,18 +12,18 @@ const router = Router();
 router.use(authenticate);
 router.get('/nature', async (req, res, next) => {
   try {
-    const { ngogoNatureService } = await import('../services/ngogoNatureRuntime');
+    const { ngogoNatureService, NGOGO_NATURE_PHOTOS_PER_POST } = await import('../services/ngogoNatureRuntime');
     const job = await ngogoNatureService.status((req as AuthedRequest).authUser!.uid);
     res.set('Cache-Control', 'no-store').json({ job: job ? { active: job.active, nextRunAt: job.nextRunAt,
-      count: job.assets.length, error: job.active ? null : job.error } : null });
+      count: job.assets.length, photosPerPost: Math.min(NGOGO_NATURE_PHOTOS_PER_POST, job.assets.length), error: job.active ? null : job.error } : null });
   } catch (error) { next(error); }
 });
 router.post('/nature/resume', async (req, res, next) => {
   try {
-    const { ngogoNatureService } = await import('../services/ngogoNatureRuntime');
+    const { ngogoNatureService, NGOGO_NATURE_PHOTOS_PER_POST } = await import('../services/ngogoNatureRuntime');
     const job = await ngogoNatureService.resume((req as AuthedRequest).authUser!.uid);
     res.set('Cache-Control', 'no-store').json({ job: { active: job.active, nextRunAt: job.nextRunAt,
-      count: job.assets.length, error: job.active ? null : job.error } });
+      count: job.assets.length, photosPerPost: Math.min(NGOGO_NATURE_PHOTOS_PER_POST, job.assets.length), error: job.active ? null : job.error } });
   } catch (error) { next(error); }
 });
 router.delete('/nature', async (req, res, next) => {
