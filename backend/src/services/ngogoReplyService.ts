@@ -7,6 +7,7 @@ export const NGOGO_REPLY_OWNER_ID = 'ouwaugr76lhdQ6IJbTuoCK9yMV93';
 export const NGOGO_REPLY_USERNAME = 'ngogo_safari_lodge';
 export const NGOGO_REPLY_PAGE_ID = '1524692024050153';
 export const NGOGO_REPLY_INSTAGRAM_ID = '28534542979575439';
+export const NGOGO_REPLY_INSTAGRAM_PROFESSIONAL_ID = '17841480875715608';
 export const NGOGO_REPLY_THREADS_ID = '40498901979708524';
 
 export function ngogoRepliesSince() {

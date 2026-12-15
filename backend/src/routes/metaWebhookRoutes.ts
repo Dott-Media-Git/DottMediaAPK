@@ -39,7 +39,7 @@ import { isCarmarketOwner } from '../services/carmarketDmReply';
 import { routesToDottiInstagramCommentPoller } from '../services/dottiInstagramCommentService';
 import { DOTT_ENERGY_OWNER_ID, DOTT_ENERGY_INSTAGRAM_ID, DOTT_ENERGY_PAGE_ID, dottEnergyRepliesSince } from '../services/dottEnergyReplyScope';
 import { replyToDottEnergyPageComment } from '../services/dottEnergyReplyService';
-import { ngogoRepliesSince, NGOGO_REPLY_OWNER_ID, NGOGO_REPLY_PAGE_ID, replyToNgogoPageComment } from '../services/ngogoReplyService';
+import { ngogoRepliesSince, NGOGO_REPLY_INSTAGRAM_ID, NGOGO_REPLY_INSTAGRAM_PROFESSIONAL_ID, NGOGO_REPLY_OWNER_ID, NGOGO_REPLY_PAGE_ID, replyToNgogoPageComment } from '../services/ngogoReplyService';
 
 const router = Router();
 const verifyToken = process.env.META_VERIFY_TOKEN ?? process.env.VERIFY_TOKEN;
@@ -519,6 +519,22 @@ router.get('/meta/webhook', (req, res) => {
 router.post('/meta/webhook', async (req, res) => {
   try {
     const body = req.body;
+    if (body?.object === 'instagram' && Array.isArray(body.entry)) {
+      const isNgogo = (entry: { id?: string } | null) =>
+        [NGOGO_REPLY_INSTAGRAM_ID, NGOGO_REPLY_INSTAGRAM_PROFESSIONAL_ID].includes(String(entry?.id ?? ''));
+      if (body.entry.some(isNgogo)) {
+        const raw = (req as typeof req & { metaWebhookRawBody?: Buffer }).metaWebhookRawBody;
+        const signature = req.header('x-hub-signature-256');
+        const secrets = [process.env.META_APP_SECRET, process.env.FACEBOOK_APP_SECRET, process.env.INSTAGRAM_APP_SECRET, process.env.INSTAGRAM_CLIENT_SECRET];
+        if (!secrets.some(secret => verifyMetaWebhookSignature(raw, signature, secret?.trim()))) {
+          return res.sendStatus(403);
+        }
+        // Ngogo's inbox and comment pollers remain responsible for claiming and replying to events.
+        console.info('[ngogo-replies] verified Instagram webhook', { entries: body.entry.filter(isNgogo).length });
+        body.entry = body.entry.filter((entry: { id?: string } | null) => !isNgogo(entry));
+        if (!body.entry.length) return res.sendStatus(200);
+      }
+    }
     if (body?.object === 'page') {
       const secret = (process.env.META_APP_SECRET ?? process.env.FACEBOOK_APP_SECRET ?? '').trim();
       const raw = (req as typeof req & { metaWebhookRawBody?: Buffer }).metaWebhookRawBody;

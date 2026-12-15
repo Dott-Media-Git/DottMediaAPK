@@ -1,7 +1,7 @@
 import axios from 'axios';
 import admin from 'firebase-admin';
 import { firestore } from '../db/firestore';
-import { generateDirectMessageReply, replyToInstagramLoginMessage, replyToInstagramMessage } from './autoReplyService';
+import { generateDirectMessageReply, InstagramDmDeliveryError, replyToInstagramLoginMessage, replyToInstagramMessage } from './autoReplyService';
 import { DOTT_ENERGY_OWNER_ID, DOTT_ENERGY_INSTAGRAM_ID, DOTT_ENERGY_HANDLE, dottEnergyRepliesSince } from './dottEnergyReplyScope';
 import { ngogoRepliesSince, NGOGO_REPLY_INSTAGRAM_ID, NGOGO_REPLY_USERNAME } from './ngogoReplyService';
 import { isCarmarketOwner, recentInstagramTurns } from './carmarketDmReply';
@@ -46,6 +46,14 @@ const isAlreadyExistsError = (error: unknown) => {
 };
 
 const safeError = (error: unknown) => {
+  if (error instanceof InstagramDmDeliveryError) {
+    const identifiers = [
+      error.httpStatus && `HTTP ${error.httpStatus}`,
+      error.providerCode && `code ${error.providerCode}`,
+      error.providerSubcode && `subcode ${error.providerSubcode}`,
+    ].filter(Boolean).join(', ');
+    return identifiers ? `Instagram did not confirm the DM reply (${identifiers}).` : error.message;
+  }
   const err = error as { response?: { status?: number; data?: { error?: { message?: string }; message?: string } }; message?: string };
   const providerMessage = err.response?.data?.error?.message ?? err.response?.data?.message;
   const message = String(providerMessage ?? err.message ?? 'Instagram inbox sync failed');
