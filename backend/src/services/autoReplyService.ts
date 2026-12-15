@@ -10,6 +10,7 @@ import { generateCarmarketDmReply, getCarmarketPublicListings, isCarmarketOwner,
 import { supabaseFallbackService } from './supabaseFallbackService.js';
 import { DOTT_ENERGY_OWNER_ID, DOTT_ENERGY_INSTAGRAM_ID, DOTT_ENERGY_PAGE_ID, dottEnergyRepliesSince } from './dottEnergyReplyScope.js';
 import { generateDottEnergyReply } from './dottEnergyReplyService.js';
+import { generateNgogoReply, ngogoRepliesSince, NGOGO_REPLY_INSTAGRAM_ID, NGOGO_REPLY_OWNER_ID, NGOGO_REPLY_PAGE_ID } from './ngogoReplyService.js';
 
 const GRAPH_VERSION = 'v19.0';
 const SETTINGS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -178,6 +179,12 @@ export async function generateDirectMessageReply(
   identity: ReplyAccountIdentity,
   history: DmHistory,
 ) {
+  if (userId === NGOGO_REPLY_OWNER_ID && ngogoRepliesSince() &&
+      (platform === 'instagram' ? identity.accountId === NGOGO_REPLY_INSTAGRAM_ID : identity.pageId === NGOGO_REPLY_PAGE_ID)) {
+    const reply = await generateNgogoReply(message, 'message');
+    if (!reply) throw new Error('Ngogo message did not need an automatic reply.');
+    return reply;
+  }
   if (userId === DOTT_ENERGY_OWNER_ID && dottEnergyRepliesSince() &&
       (platform === 'instagram' ? identity.accountId === DOTT_ENERGY_INSTAGRAM_ID : identity.pageId === DOTT_ENERGY_PAGE_ID)) {
     const reply = await generateDottEnergyReply(message, 'message');
@@ -343,7 +350,7 @@ export async function replyToFacebookComment(commentId: string, message: string,
 export async function replyToThreadsComment(
   replyToId: string,
   message: string,
-  options: { accountId?: string; accessToken?: string } = {},
+  options: { accountId?: string; accessToken?: string; requireReceipt?: boolean } = {},
 ) {
   const accountId = options.accountId?.trim();
   const token = options.accessToken?.trim();
@@ -363,9 +370,10 @@ export async function replyToThreadsComment(
     if (!creationId) throw new Error('Threads reply container missing id');
     for (let attempt = 0; attempt < 6; attempt += 1) {
       try {
-        await axios.post(`${THREADS_GRAPH_BASE_URL}/${THREADS_GRAPH_VERSION}/${accountId}/threads_publish`, null, {
+        const published = await axios.post(`${THREADS_GRAPH_BASE_URL}/${THREADS_GRAPH_VERSION}/${accountId}/threads_publish`, null, {
           params: { creation_id: creationId, access_token: token },
         });
+        if (options.requireReceipt && !published.data?.id) throw new Error('Threads did not confirm the reply');
         break;
       } catch (error) {
         const apiError = (error as AxiosError<{ error?: { code?: number; error_subcode?: number } }>).response?.data?.error;

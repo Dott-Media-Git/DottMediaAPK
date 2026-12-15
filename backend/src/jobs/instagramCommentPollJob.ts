@@ -15,6 +15,7 @@ import { pickFallbackReply } from '../services/fallbackReplyLibrary';
 import { pollDottiInstagramComments, routesToDottiInstagramCommentPoller } from '../services/dottiInstagramCommentService';
 import { DOTT_ENERGY_OWNER_ID, DOTT_ENERGY_INSTAGRAM_ID, DOTT_ENERGY_HANDLE, dottEnergyRepliesSince } from '../services/dottEnergyReplyScope';
 import { replyToDottEnergyMetaComment } from '../services/dottEnergyReplyService';
+import { generateNgogoReply, ngogoRepliesSince, NGOGO_REPLY_INSTAGRAM_ID } from '../services/ngogoReplyService';
 
 const GRAPH_VERSION = process.env.META_GRAPH_VERSION ?? 'v19.0';
 const enabled = process.env.IG_COMMENT_POLL_ENABLED !== 'false';
@@ -130,7 +131,9 @@ const processComment = async (comment: CommentItem, target: PollTarget) => {
   if (loginTarget) {
     if (!target.instagramLogin || !fromId || comment.from?.username?.toLowerCase() === loginTarget.username) return;
     const created = Date.parse(comment.timestamp ?? '');
-    if (!Number.isFinite(created) || created < loginTarget.startAt) return;
+    const ngogoSince = target.userId === NGOGO_USER_ID ? ngogoRepliesSince() : undefined;
+    if (!Number.isFinite(created) || created < (ngogoSince ?? loginTarget.startAt) ||
+        (ngogoSince && (target.igBusinessId !== NGOGO_REPLY_INSTAGRAM_ID || created > Date.now() + 60_000))) return;
     const storageId = `instagram_comment_${commentId}`;
     const claimed = await supabaseFallbackService.reserveInboundMessage({ id: storageId, channel: 'instagram',
       senderId: fromId, recipientId: target.userId, message: text, messageType: 'comment', status: 'pending',
@@ -139,17 +142,31 @@ const processComment = async (comment: CommentItem, target: PollTarget) => {
     try {
       const fallback = pickFallbackReply({ channel: 'instagram', kind: 'comment',
         profile: target.userId === NGOGO_USER_ID ? 'ngogo' : 'shecare' });
-      let timeout: NodeJS.Timeout | undefined;
-      let reply: string;
-      try {
-        reply = await Promise.race([
-          generateReply(text, 'instagram', target.userId, 'comment', { accountId: target.igBusinessId }),
-          new Promise<string>(resolve => { timeout = setTimeout(() => resolve(fallback), 10000); }),
-        ]);
-      } finally { if (timeout) clearTimeout(timeout); }
-      await axios.post(`https://graph.instagram.com/${GRAPH_VERSION}/${commentId}/replies`, null,
-        { params: { message: reply, access_token: target.accessToken }, timeout: 30000 });
-      await supabaseFallbackService.updateInboundMessage(storageId, { status: 'sent' });
+      let reply: string | null;
+      if (ngogoSince) {
+        reply = await generateNgogoReply(text, 'comment');
+      } else {
+        let timeout: NodeJS.Timeout | undefined;
+        try {
+          reply = await Promise.race([
+            generateReply(text, 'instagram', target.userId, 'comment', { accountId: target.igBusinessId }),
+            new Promise<string>(resolve => { timeout = setTimeout(() => resolve(fallback), 10000); }),
+          ]);
+        } finally { if (timeout) clearTimeout(timeout); }
+      }
+      if (!reply) {
+        await supabaseFallbackService.updateInboundMessage(storageId, { status: 'skipped' });
+        return;
+      }
+      const url = `https://graph.instagram.com/${GRAPH_VERSION}/${commentId}/replies`;
+      if (ngogoSince) {
+        const sent = await axios.post(url, { message: reply },
+          { headers: { Authorization: `Bearer ${target.accessToken}` }, timeout: 15000 });
+        if (!sent.data?.id) throw new Error('Instagram did not confirm the comment reply');
+      } else {
+        await axios.post(url, null, { params: { message: reply, access_token: target.accessToken }, timeout: 30000 });
+      }
+      await supabaseFallbackService.updateInboundMessage(storageId, { status: 'sent', reply });
     } catch (error) {
       await supabaseFallbackService.updateInboundMessage(storageId, { status: 'failed', error: 'Comment reply failed' });
       console.warn('[ig-comment-poll] Instagram Login reply failed', (error as Error).message);

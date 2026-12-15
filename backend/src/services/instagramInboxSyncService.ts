@@ -3,6 +3,7 @@ import admin from 'firebase-admin';
 import { firestore } from '../db/firestore';
 import { generateDirectMessageReply, replyToInstagramLoginMessage, replyToInstagramMessage } from './autoReplyService';
 import { DOTT_ENERGY_OWNER_ID, DOTT_ENERGY_INSTAGRAM_ID, DOTT_ENERGY_HANDLE, dottEnergyRepliesSince } from './dottEnergyReplyScope';
+import { ngogoRepliesSince, NGOGO_REPLY_INSTAGRAM_ID, NGOGO_REPLY_USERNAME } from './ngogoReplyService';
 import { isCarmarketOwner, recentInstagramTurns } from './carmarketDmReply';
 import { isOptOutText, recordOptOutIfRequested } from './outreachConsentService';
 import {
@@ -170,8 +171,12 @@ export async function syncInstagramInboxForUser(
   const energyOwner = userId === DOTT_ENERGY_OWNER_ID;
   const energySince = energyOwner && account.accountId === DOTT_ENERGY_INSTAGRAM_ID && account.username?.toLowerCase() === DOTT_ENERGY_HANDLE
     ? dottEnergyRepliesSince() : undefined;
-  const managedReply = carmarket || Boolean(energySince);
-  const autoResponseEnabled = (shouldSendReplies || managedReply) && (!energyOwner || Boolean(energySince))
+  const ngogoActivation = userId === NGOGO_USER_ID ? ngogoRepliesSince() : undefined;
+  const ngogoSince = ngogoActivation && account.accountId === NGOGO_REPLY_INSTAGRAM_ID && account.username?.toLowerCase() === NGOGO_REPLY_USERNAME
+    ? ngogoActivation : undefined;
+  const replySince = energySince ?? ngogoSince;
+  const managedReply = carmarket || Boolean(replySince);
+  const autoResponseEnabled = (shouldSendReplies || managedReply) && (!(energyOwner || ngogoActivation) || Boolean(replySince))
     ? await getInstagramAutoResponseEnabledForAccount(userId, [account.accountId, account.username ?? ''])
     : false;
   let synced = 0;
@@ -271,7 +276,7 @@ export async function syncInstagramInboxForUser(
       }
 
       if (!autoResponseEnabled || (managedReply && (message !== latestText || isOptOutText(text))) ||
-          (energySince && !(Date.parse(message.created_time ?? '') >= energySince))) {
+          (replySince && !(Date.parse(message.created_time ?? '') >= replySince))) {
         if (managedReply && isOptOutText(text)) {
           await recordOptOutIfRequested({ platform: 'instagram', ownerId: userId, recipientId: senderId, text }).catch(() => undefined);
         }
@@ -293,7 +298,7 @@ export async function syncInstagramInboxForUser(
           senderId, storageId,
           turns: carmarket ? recentInstagramTurns(messages, message, row => isMessageFromAccount(row, account)) : undefined,
         });
-        const reply = durableReservation && userId === NGOGO_USER_ID
+        const reply = durableReservation && userId === NGOGO_USER_ID && !ngogoSince
           ? await replyWithDeadline(generated, pickFallbackReply({ channel: 'instagram', kind: 'message', profile: 'ngogo' }), 10000)
           : await generated;
         if (!(await getInstagramAutoResponseEnabledForAccount(userId, [account.accountId, account.username ?? '']))) {

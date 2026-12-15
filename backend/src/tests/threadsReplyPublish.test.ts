@@ -3,6 +3,15 @@ import assert from 'node:assert/strict';
 import axios from 'axios';
 import { replyToThreadsComment } from '../services/autoReplyService';
 
+test('a reply without a Meta publication receipt is not reported as sent', async t => {
+  const post = t.mock.method(axios, 'post', async (url: string) => ({
+    data: url.endsWith('/threads') ? { id: 'container' } : {},
+  }));
+  await assert.rejects(replyToThreadsComment('reply', 'Hello',
+    { accountId: 'account', accessToken: 'token', requireReceipt: true }));
+  assert.equal(post.mock.callCount(), 2);
+});
+
 test('retries the same reply container after Meta temporarily cannot find it', async () => {
   const original = axios.post;
   const ids: string[] = [];

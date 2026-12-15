@@ -39,6 +39,7 @@ import { isCarmarketOwner } from '../services/carmarketDmReply';
 import { routesToDottiInstagramCommentPoller } from '../services/dottiInstagramCommentService';
 import { DOTT_ENERGY_OWNER_ID, DOTT_ENERGY_INSTAGRAM_ID, DOTT_ENERGY_PAGE_ID, dottEnergyRepliesSince } from '../services/dottEnergyReplyScope';
 import { replyToDottEnergyPageComment } from '../services/dottEnergyReplyService';
+import { ngogoRepliesSince, NGOGO_REPLY_OWNER_ID, NGOGO_REPLY_PAGE_ID, replyToNgogoPageComment } from '../services/ngogoReplyService';
 
 const router = Router();
 const verifyToken = process.env.META_VERIFY_TOKEN ?? process.env.VERIFY_TOKEN;
@@ -69,7 +70,8 @@ async function replyToOptedInPageMessage(event: FacebookPageMessage) {
     const generated = generateDirectMessageReply(event.message, 'facebook', event.ownerId, { pageId: event.pageId }, {
       senderId: event.senderId, storageId: event.id,
     });
-    const reply = isCarmarketOwner(event.ownerId) || event.ownerId === DOTT_ENERGY_OWNER_ID
+    const reply = isCarmarketOwner(event.ownerId) || event.ownerId === DOTT_ENERGY_OWNER_ID ||
+      (event.ownerId === NGOGO_REPLY_OWNER_ID && event.pageId === NGOGO_REPLY_PAGE_ID && ngogoRepliesSince())
       ? await generated : await replyWithDeadline(generated, fallback, 4000);
     const binding = await supabaseFallbackService.findFacebookPageBinding(event.pageId);
     if (!binding?.messengerAutoReplySince || binding.userId !== event.ownerId ||
@@ -542,7 +544,8 @@ router.post('/meta/webhook', async (req, res) => {
             onNewMessage: async event => {
               const since = eventOwners.get(event.pageId)?.messengerAutoReplySince;
               if (!since || event.timestamp < since) return;
-              if (event.ownerId === DOTT_ENERGY_OWNER_ID && event.pageId === DOTT_ENERGY_PAGE_ID) {
+              if ((event.ownerId === DOTT_ENERGY_OWNER_ID && event.pageId === DOTT_ENERGY_PAGE_ID) ||
+                  (event.ownerId === NGOGO_REPLY_OWNER_ID && event.pageId === NGOGO_REPLY_PAGE_ID && ngogoRepliesSince())) {
                 afterStorage.push(() => replyToOptedInPageMessage(event));
               } else {
                 await replyToOptedInPageMessage(event);
@@ -551,6 +554,9 @@ router.post('/meta/webhook', async (req, res) => {
           onNewComment: async event => {
             if (event.ownerId === DOTT_ENERGY_OWNER_ID && event.pageId === DOTT_ENERGY_PAGE_ID) {
               afterStorage.push(() => replyToDottEnergyPageComment(event));
+            }
+            if (event.ownerId === NGOGO_REPLY_OWNER_ID && event.pageId === NGOGO_REPLY_PAGE_ID) {
+              afterStorage.push(() => replyToNgogoPageComment(event));
             }
           },
         });
