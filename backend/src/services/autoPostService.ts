@@ -5121,7 +5121,7 @@ export class AutoPostService {
         usedCarmarketSourceKey = `carmarket-source:${getCarmarketSourceKey(vehicle)}`;
         const vehicleImages = vehicle.images.slice(0, isStoryRun ? 1 : 10);
         clientInstagramSourceImageUrls = vehicleImages;
-        if (isStoryRun) {
+        if (isStoryRun && usedCarmarketSourceKey !== 'carmarket-source:providence') {
           imageUrls = clientInstagramSourceImageUrls;
           carmarketVehicleCaption = buildCarmarketVehicleCaption(vehicle);
           usedBeforwardStockKey = vehicle.stockNo ? `carmarket-stock:${vehicle.stockNo}` : null;
@@ -5553,6 +5553,7 @@ export class AutoPostService {
           credentials,
         });
         if (
+          usedCarmarketSourceKey !== 'carmarket-source:providence' &&
           ['facebook', 'instagram', 'facebook_story', 'instagram_story'].includes(platform) &&
           response?.remoteId
         ) {

@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import https from 'https';
 import sharp from 'sharp';
 import { saveGeneratedImageBuffer } from './generatedMediaService.js';
+import { isProvidenceVehicleImage, pickProvidenceVehicle } from './providenceVehicleService.js';
 import {
   isEligibleCarmarketVehicle,
   isHighValueCarmarketVehicle,
@@ -115,10 +116,11 @@ const absoluteUrl = (value: string, baseUrl: string) => {
 };
 
 const fetchImageBuffer = async (url: string) => {
+  const providence = isProvidenceVehicleImage(url);
   const response = await axios.get<ArrayBuffer>(url, {
     responseType: 'arraybuffer',
     headers: { 'User-Agent': USER_AGENT },
-    httpsAgent,
+    ...(providence ? { maxRedirects: 0, maxContentLength: 20_000_000 } : { httpsAgent }),
     timeout: 30000,
   });
   return Buffer.from(response.data);
@@ -560,6 +562,7 @@ export function getCarmarketSourceKey(vehicle: Pick<BeforwardVehicle, 'source'>)
   const source = String(vehicle.source ?? '').toLowerCase();
   if (source.includes('carbarn')) return 'carbarn';
   if (source.includes('milele')) return 'milele';
+  if (source.includes('providence')) return 'providence';
   if (source.includes('forward')) return 'beforward';
   if (source.includes('carmarket')) return 'carmarketplace';
   return 'carmarketplace';
@@ -573,6 +576,7 @@ export async function pickCarmarketVehicle(options: {
     { key: CARMARKET_AUTOPOST_SOURCES[0], pick: pickCarmarketAppVehicle },
     { key: CARMARKET_AUTOPOST_SOURCES[1], pick: pickCarbarnVehicle },
     { key: CARMARKET_AUTOPOST_SOURCES[2], pick: pickMileleVehicle },
+    { key: CARMARKET_AUTOPOST_SOURCES[3], pick: () => pickProvidenceVehicle(CARMARKET_PUBLIC_URL, options) },
   ];
   const priority = (process.env.CARMARKET_SOURCE_PRIORITY ?? '').trim().toLowerCase();
   const configured = priority

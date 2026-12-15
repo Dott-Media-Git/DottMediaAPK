@@ -11,7 +11,8 @@ export function hasRecentCarmarketStock(stockNo: string | null | undefined, rece
   return [...recentStockNos].some(value => value.trim().toUpperCase() === normalized);
 }
 
-export const CARMARKET_AUTOPOST_SOURCES = ['carmarketplace', 'carbarn', 'milele'] as const;
+export const CARMARKET_AUTOPOST_SOURCES = ['carmarketplace', 'carbarn', 'milele', 'providence'] as const;
+export const isProvidenceImportCaption = (caption?: string) => Boolean(caption?.includes('Import on request through Providence Auto.'));
 
 const configuredHighValueMinimum = Number(process.env.CARMARKET_HIGH_VALUE_MIN_UGX ?? 100_000_000);
 export const CARMARKET_HIGH_VALUE_MIN_UGX = Number.isFinite(configuredHighValueMinimum)

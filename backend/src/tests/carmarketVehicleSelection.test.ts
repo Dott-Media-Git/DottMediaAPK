@@ -10,7 +10,7 @@ test('marketplace listing IDs match history regardless of casing', () => {
 });
 
 test('autopost sources exclude BE FORWARD', () => {
-  assert.deepEqual([...CARMARKET_AUTOPOST_SOURCES], ['carmarketplace', 'carbarn', 'milele']);
+  assert.deepEqual([...CARMARKET_AUTOPOST_SOURCES], ['carmarketplace', 'carbarn', 'milele', 'providence']);
 });
 
 test('selects unseen eligible inventory with a real listed currency', () => {

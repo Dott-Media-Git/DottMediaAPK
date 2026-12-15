@@ -1,6 +1,7 @@
 import axios from 'axios';
 import sharp from 'sharp';
 import { carMarketAdsAccountId as adAccountId } from './carMarketAdsAccount.js';
+import { isProvidenceImportCaption } from './carmarketVehicleSelection.js';
 import { buildCarMarketWebsiteCreative, carMarketWebsite, carMarketWebsiteHeadline } from './metaAdsRotationWebsite.js';
 import type { RotationPost } from './metaAdsRotationPlan.js';
 import type { RotationMetaClient } from './metaAdsRotationRunner.js';
@@ -50,16 +51,17 @@ export async function connectCarMarketRotation(input: { pageId: string; userToke
   }
 
   const [facebookMedia, instagramMedia] = await Promise.all([
-    read(`${page.id}/posts`, { fields: 'id,full_picture', limit: 50 }, page.access_token),
-    read(`${instagram.id}/media`, { fields: 'id,media_type,boost_eligibility_info', limit: 50 }),
+    read(`${page.id}/posts`, { fields: 'id,full_picture,message', limit: 50 }, page.access_token),
+    read(`${instagram.id}/media`, { fields: 'id,media_type,boost_eligibility_info,caption', limit: 50 }),
   ]);
   const facebookPosts: RotationPost[] = (facebookMedia.data ?? [])
-    .filter((post: { id: string; full_picture?: string }) => post.full_picture && post.id.startsWith(`${page.id}_`))
+    .filter((post: { id: string; full_picture?: string; message?: string }) =>
+      post.full_picture && post.id.startsWith(`${page.id}_`) && !isProvidenceImportCaption(post.message))
     .map((post: { id: string }) => ({ id: post.id, platform: 'facebook' }));
   const instagramPosts: RotationPost[] = (instagramMedia.data ?? [])
-    .filter((post: { id: string; media_type: string; boost_eligibility_info?: { eligible_for_boost?: boolean } }) =>
+    .filter((post: { id: string; media_type: string; boost_eligibility_info?: { eligible_for_boost?: boolean }; caption?: string }) =>
       /^\d+$/.test(post.id) && ['IMAGE', 'CAROUSEL_ALBUM'].includes(post.media_type) &&
-      post.boost_eligibility_info?.eligible_for_boost !== false)
+      post.boost_eligibility_info?.eligible_for_boost !== false && !isProvidenceImportCaption(post.caption))
     .map((post: { id: string }) => ({ id: post.id, platform: 'instagram' }));
 
   const setActive = async (id: string) => {
