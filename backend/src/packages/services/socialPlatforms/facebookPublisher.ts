@@ -13,6 +13,7 @@ type PublishInput = {
   credentials?: SocialAccounts;
   maxImages?: number;
   preserveCaption?: boolean;
+  requireAllImages?: boolean;
 };
 
 // v18 falls back to the deprecated publish_actions behavior for Page media.
@@ -67,6 +68,9 @@ export async function publishToFacebook(input: PublishInput): Promise<{ remoteId
     });
 
   try {
+    if (input.requireAllImages && input.imageUrls.length > maxImages) {
+      throw new Error('The Facebook post exceeds its configured photo count.');
+    }
     let response;
     if (input.videoUrl) {
       response = await http.post(`${baseUrl}/videos`, {
@@ -92,13 +96,16 @@ export async function publishToFacebook(input: PublishInput): Promise<{ remoteId
         if (!attached_media.length) {
           throw new Error('No Facebook photo IDs returned for multi-photo post');
         }
+        if (input.requireAllImages && new Set(attached_media.map(media => media.media_fbid)).size !== input.imageUrls.length) {
+          throw new Error('Facebook did not prepare all photos for the post.');
+        }
         response = await http.post(`${baseUrl}/feed`, {
           message: caption,
           attached_media,
           access_token: accessToken,
         });
       } catch (error) {
-        if (input.preserveCaption || !isPayloadSizeError(error)) throw error;
+        if (input.requireAllImages || input.preserveCaption || !isPayloadSizeError(error)) throw error;
         console.warn('Facebook multi-photo publish too large; retrying with single cover image');
         response = await publishSinglePhoto();
       }

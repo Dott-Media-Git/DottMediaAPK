@@ -1,9 +1,9 @@
 import { autoPostService } from './autoPostService';
 import { GalleryAutoPostService, type GalleryJob, type GalleryStore } from './galleryAutoPostService';
 import { supabaseFallbackService } from './supabaseFallbackService';
+import { NGOGO_REPLY_OWNER_ID, NGOGO_REPLY_PAGE_ID, NGOGO_REPLY_USERNAME } from './ngogoReplyService';
 
-const USER_ID = 'ouwaugr76lhdQ6IJbTuoCK9yMV93';
-const USERNAME = 'ngogo_safari_lodge';
+const USER_ID = NGOGO_REPLY_OWNER_ID;
 export const NGOGO_NATURE_PHOTOS_PER_POST = 5;
 const captions = [
   'Every adventure begins with a little wonder. 🌿✨ Discover Uganda and make Ngogo Safari Lodge part of your next getaway. 📩 Message us to plan your stay.\n\n#NgogoSafariLodge #ExploreUganda #UgandaSafari #VisitUganda #TravelUganda',
@@ -30,7 +30,8 @@ export const ngogoNatureService = new GalleryAutoPostService({
     size: NGOGO_NATURE_PHOTOS_PER_POST,
     publish: (userId, platform, assets) => {
       const index = Number.parseInt(assets[0].id.replace(/\D/g, ''), 10) || 0;
-      return autoPostService.publishGalleryAssets(userId, platform, assets, captions[index % captions.length], USERNAME);
+      const expectedAccount = platform === 'facebook' ? { pageId: NGOGO_REPLY_PAGE_ID } : { username: NGOGO_REPLY_USERNAME };
+      return autoPostService.publishGalleryAssets(userId, platform, assets, captions[index % captions.length], expectedAccount);
     },
   },
 });

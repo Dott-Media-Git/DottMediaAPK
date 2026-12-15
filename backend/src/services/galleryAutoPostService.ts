@@ -122,7 +122,7 @@ export class GalleryAutoPostService {
     if (job.runToken) throw Object.assign(new Error('A post is still finishing. Please try again shortly.'), { status: 409 });
     const connected = await this.dependencies.connected(userId);
     if (job.platforms.some(platform => !connected.includes(platform))) {
-      throw Object.assign(new Error('Reconnect Instagram and Threads before resuming the nature rotation.'), { status: 400 });
+      throw Object.assign(new Error('Reconnect the selected social accounts before resuming the nature rotation.'), { status: 400 });
     }
     const now = this.now();
     const resumed = await this.dependencies.store.update(userId, current => {

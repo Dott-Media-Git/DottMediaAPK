@@ -400,6 +400,7 @@ const platformPublishers: Record<
     caption: string;
     imageUrls: string[];
     maxImages?: number;
+    requireAllImages?: boolean;
     videoUrl?: string;
     quoteTweetId?: string;
     videoTitle?: string;
@@ -491,17 +492,20 @@ export class AutoPostService {
     return this.publishGalleryAssets(userId, platform, [asset], caption);
   }
 
-  async publishGalleryAssets(userId: string, platform: GalleryPlatform, assets: GalleryAsset[], caption: string, expectedUsername?: string): Promise<GalleryResult> {
+  async publishGalleryAssets(userId: string, platform: GalleryPlatform, assets: GalleryAsset[], caption: string,
+    expectedAccount?: { username: string } | { pageId: string }): Promise<GalleryResult> {
     const asset = assets[0];
     const publishPlatform = platform === 'instagram' && asset?.kind === 'video' ? 'instagram_reels' : platform;
     try {
-      if (!asset || (assets.length > 1 && (assets.some(item => item.kind !== 'image') || !['instagram', 'threads'].includes(platform)))) {
-        throw new Error('Instagram and Threads gallery carousels require photos.');
+      if (!asset || (assets.length > 1 && (assets.some(item => item.kind !== 'image') || !['facebook', 'instagram', 'threads'].includes(platform)))) {
+        throw new Error('Multi-photo gallery posts require photos and a connected Facebook, Instagram, or Threads account.');
       }
       const imageUrls = asset.kind === 'image' ? assets.map(item => item.url) : [];
       const accounts = await this.galleryCredentials(userId);
       if (!this.hasGalleryCredentials(platform, accounts)) throw new Error('Reconnect this social account to continue.');
-      if (expectedUsername && String(accounts[platform]?.username ?? '').toLowerCase() !== expectedUsername.toLowerCase()) {
+      if (expectedAccount && ('pageId' in expectedAccount
+        ? platform !== 'facebook' || accounts.facebook?.pageId !== expectedAccount.pageId
+        : String(accounts[platform]?.username ?? '').toLowerCase() !== expectedAccount.username.toLowerCase())) {
         throw new Error('Connected account changed. Reconnect the intended account before resuming.');
       }
       if (await isBwinAccountClosureActive(userId)) throw new Error('Posting is disabled for this account.');
@@ -511,7 +515,7 @@ export class AutoPostService {
       await consumeGalleryUsage(userId);
       const result = await platformPublishers[publishPlatform]({
         caption, imageUrls,
-        ...(platform === 'instagram' && imageUrls.length > 1 ? { maxImages: imageUrls.length } : {}),
+        ...(imageUrls.length > 1 ? { maxImages: imageUrls.length, requireAllImages: true } : {}),
         videoUrl: asset.kind === 'video' ? asset.url : undefined, videoTitle: asset.name || 'Gallery video',
         credentials: accounts,
       });

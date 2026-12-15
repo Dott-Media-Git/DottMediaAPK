@@ -171,12 +171,12 @@ test('a continuing rotation still pauses on an unexpected publishing exception',
   assert.equal((await service.status('alice'))?.active, false);
 });
 
-test('a nature rotation publishes the same five photos in a carousel on both channels and wraps its cursor', async () => {
+test('a nature rotation publishes the same five photos on each channel and wraps its cursor', async () => {
   const fixture = setup();
   const batches: string[] = [];
   const { store, now } = fixture.dependencies;
   const service = new GalleryAutoPostService({
-    store, now, continueOnFailure: true, connected: async () => ['instagram', 'threads'],
+    store, now, continueOnFailure: true, connected: async () => ['instagram', 'threads', 'facebook'],
     carousel: { size: 5, publish: async (_user, platform, assets) => {
       batches.push(`${platform}:${assets.map(asset => asset.id).join(',')}`);
       return platform === 'threads' && batches.length === 2
@@ -187,14 +187,14 @@ test('a nature rotation publishes the same five photos in a carousel on both cha
   const photos = Array.from({ length: 7 }, (_, index) => ({
     id: String(index), url: `https://media.example/${index}.jpg`, kind: 'image', name: `Photo ${index}`,
   }));
-  await service.start('alice', { ...input, intervalHours: 2, assets: photos, platforms: ['instagram', 'threads'] });
+  await service.start('alice', { ...input, intervalHours: 2, assets: photos, platforms: ['instagram', 'threads', 'facebook'] });
   await Promise.all([service.runUser('alice'), service.runUser('alice')]);
-  assert.deepEqual(batches, ['instagram:0,1,2,3,4', 'threads:0,1,2,3,4']);
+  assert.deepEqual(batches, ['instagram:0,1,2,3,4', 'threads:0,1,2,3,4', 'facebook:0,1,2,3,4']);
   assert.equal((await service.status('alice'))?.active, true);
   assert.equal((await service.status('alice'))?.cursor, 5);
   fixture.advance(2 * 3_600_000);
   await service.runUser('alice');
-  assert.deepEqual(batches.slice(2), ['instagram:5,6,0,1,2', 'threads:5,6,0,1,2']);
+  assert.deepEqual(batches.slice(3), ['instagram:5,6,0,1,2', 'threads:5,6,0,1,2', 'facebook:5,6,0,1,2']);
   assert.equal((await service.status('alice'))?.cursor, 3);
   assert.equal((await service.status('alice'))?.cycles, 1);
 });

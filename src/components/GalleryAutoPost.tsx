@@ -13,7 +13,8 @@ const names: Record<GalleryAutoPostPlatform, string> = {
 const errorText = (error: unknown) => error instanceof Error ? error.message : 'Unable to update Auto-post. Please try again.';
 
 function postingErrorMessage(error: string) {
-  const channel = /\bthreads\b/i.test(error) ? 'Threads' : /\binstagram\b/i.test(error) ? 'Instagram' : 'a connected account';
+  const channel = /\bthreads\b/i.test(error) ? 'Threads' : /\binstagram\b/i.test(error) ? 'Instagram'
+    : /\bfacebook\b/i.test(error) ? 'Facebook' : 'a connected account';
   if (/media not found|media with id.*cannot be found|code=24.*subcode=4279009/i.test(error)) {
     return `${channel} could not prepare this photo or video. Check the account before restarting the rotation.`;
   }
@@ -157,7 +158,8 @@ export function GalleryAutoPost({ assets, uploading }: { assets: MediaLibraryAss
       <Text style={styles.title}>Auto-post your gallery</Text>
       {nature ? <View style={{ gap: 8 }}>
         <Text style={styles.status}>Ngogo nature rotation: {nature.active ? 'Active' : 'Stopped'}</Text>
-        <Text style={styles.copy}>{nature.count} photos{nature.photosPerPost ? ` · ${nature.photosPerPost} per post` : ''} · Every 2 hours · Instagram and Threads</Text>
+        <Text style={styles.copy}>{nature.count} photos{nature.photosPerPost ? ` · ${nature.photosPerPost} per post` : ''} · Every 2 hours</Text>
+        <Text style={styles.copy}>{(nature.platforms ?? ['instagram', 'threads']).map(platform => names[platform]).join(', ')}</Text>
         {nature.nextRunAt ? <Text style={styles.copy}>Next post: {new Date(nature.nextRunAt).toLocaleString()}</Text> : null}
         {nature.error ? <Text style={styles.error}>Rotation paused: {postingErrorMessage(nature.error)}</Text> : null}
         <DMButton title={nature.active ? 'Stop nature rotation' : 'Resume nature rotation'} style={styles.button}
