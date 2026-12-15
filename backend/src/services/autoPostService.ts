@@ -368,11 +368,12 @@ const logSafeError = (error: unknown) => {
 };
 
 const GALLERY_BILLING_TIMEOUT_MS = 8_000;
-const consumeGalleryUsage = async (userId: string) => {
+const NGOGO_AUTOMATION_USER_ID = 'ouwaugr76lhdQ6IJbTuoCK9yMV93';
+const consumeGalleryUsage = async (userId: string, amount = 1) => {
   let timeoutId: NodeJS.Timeout | undefined;
   try {
     await Promise.race([
-      consumeUsageBatch(resolveBillingScope(userId), [{ resource: 'scheduledPosts', amount: 1 }]),
+      consumeUsageBatch(resolveBillingScope(userId), [{ resource: 'scheduledPosts', amount }]),
       new Promise<never>((_, reject) => {
         timeoutId = setTimeout(() => reject(new Error('gallery_billing_timeout')), GALLERY_BILLING_TIMEOUT_MS);
       }),
@@ -4813,7 +4814,8 @@ export class AutoPostService {
     const lastRunField = options.lastRunField ?? 'lastRunAt';
     const resultField = options.resultField ?? 'lastResult';
     const clientFallbackProfile = this.getClientFallbackProfile(userId);
-    const useGenericVideoFallback = options.useGenericVideoFallback !== false && !clientFallbackProfile && !job.sourceImageUrls?.length;
+    const isNgogoFeed = userId === NGOGO_AUTOMATION_USER_ID && !isReelsRun && !isStoryRun;
+    const useGenericVideoFallback = options.useGenericVideoFallback !== false && !isNgogoFeed && !clientFallbackProfile && !job.sourceImageUrls?.length;
     if (!platforms.length) {
       const nextRunDate = new Date(Date.now() + effectiveIntervalHours * 60 * 60 * 1000);
       const updatePayload: Record<string, unknown> = {
@@ -4960,9 +4962,23 @@ export class AutoPostService {
     const clientPhotoProfile = needsImages ? clientFallbackProfile : null;
     const requireAiImages = needsImages ? (isBwinUser || clientPhotoProfile ? false : this.requireAiImages(job)) : false;
     const maxImageAttempts = Math.max(Number(process.env.AUTOPOST_IMAGE_ATTEMPTS ?? 3), 1);
-    const fallbackCopy = this.buildFallbackCopy(job, userId);
+    const ngogoRotation = isNgogoFeed && needsImages && !options.generatedContent && !job.sourceImageUrls?.length
+      ? await supabaseFallbackService.getNatureRotation(userId).catch(error => {
+          console.warn('[autopost] Ngogo photo library lookup failed', logSafeError(error));
+          return null;
+        })
+      : null;
+    const ngogoImages = ngogoRotation?.userId === userId && Array.isArray(ngogoRotation.assets)
+      ? (ngogoRotation.assets as GalleryAsset[]).filter(asset => asset?.kind === 'image' &&
+          typeof asset.url === 'string' && asset.url.startsWith('https://')).map(asset => asset.url)
+      : [];
+    const fallbackCopy = ngogoImages.length ? this.buildFallbackCopy({
+      ...job,
+      fallbackCaption: job.fallbackCaption || 'Take time to discover Uganda’s wildlife and make Ngogo Safari Lodge part of your next getaway. Message us to plan your stay. 🌿',
+      fallbackHashtags: job.fallbackHashtags || 'NgogoSafariLodge, ExploreUganda, VisitUganda, UgandaSafari, TravelUganda',
+    }, userId) : this.buildFallbackCopy(job, userId);
     const configuredImage = needsImages && !options.generatedContent
-      ? selectConfiguredMedia(job.sourceImageUrls ?? [], job.sourceImageCursor, recentSet)
+      ? selectConfiguredMedia(job.sourceImageUrls?.length ? job.sourceImageUrls : ngogoImages, job.sourceImageCursor, recentSet)
       : null;
 
     let generated: GeneratedContent | null = options.generatedContent
@@ -5363,9 +5379,8 @@ export class AutoPostService {
       : publishPlatforms;
     if (readyPlatforms.length) {
       try {
-        await consumeUsageBatch(resolveBillingScope(userId), [
-          { resource: 'scheduledPosts', amount: readyPlatforms.length },
-        ]);
+        if (configuredImage && ngogoImages.length) await consumeGalleryUsage(userId, readyPlatforms.length);
+        else await consumeUsageBatch(resolveBillingScope(userId), [{ resource: 'scheduledPosts', amount: readyPlatforms.length }]);
       } catch (error) {
         const primary = (process.env.PRIMARY_DATA_STORE ?? 'supabase').toLowerCase();
         if (!dottiReelLibrary || primary !== 'supabase' || !isFirestoreResourceExhausted(error)) throw error;
