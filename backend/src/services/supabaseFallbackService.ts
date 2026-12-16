@@ -6,8 +6,16 @@ import https from 'https';
 import { resolveAnalyticsScopeKey, type AnalyticsScope } from './analyticsScope';
 import { resolveFacebookPageBinding } from './facebookPageBinding';
 import type { VideoLoopRow, VideoLoopState } from './heygenVideoLoopState';
+import type { GalleryJob } from './galleryAutoPostService';
 
 type QueryValue = string | number | boolean | null | undefined;
+
+type GalleryJobRow = {
+  user_id: string;
+  updated_at: string;
+  data: { galleryAutoPostJob?: GalleryJob | null } | null;
+};
+const galleryJobKey = (userId: string) => `gallery:${userId}`;
 
 type ScheduledPostRecord = {
   id: string;
@@ -1706,65 +1714,70 @@ class SupabaseFallbackService {
     };
   }
 
-  // Gallery Auto-post uses its own job shape and can outlive a Firestore
-  // quota incident. Keep it in the existing fallback row without changing
-  // the legacy AutoPostJob columns consumed by the other scheduler.
-  async getGalleryAutoPostJob(userId: string) {
-    if (!this.isConfigured() || !userId) return null;
-    let row: any = null;
+  private async getGalleryJobRow(key: string) {
     try {
-      row = await this.getSingleRow<any>('dott_autopost_jobs', { user_id: `eq.${userId}` });
+      return await this.getSingleRow<GalleryJobRow>('dott_autopost_jobs', { user_id: `eq.${key}` });
     } catch (error) {
       if (!this.hasDatabaseFallback()) throw error;
-      const rows = await this.databaseQuery<any>('select data from public.dott_autopost_jobs where user_id = $1 limit 1', [userId]);
-      row = rows[0] ?? null;
+      const rows = await this.databaseQuery<GalleryJobRow>(
+        'select user_id, data, updated_at from public.dott_autopost_jobs where user_id = $1',
+        [key],
+      );
+      return rows[0] ?? null;
     }
-    const data = row?.data && typeof row.data === 'object' ? row.data as Record<string, unknown> : {};
-    return (data.galleryAutoPostJob && typeof data.galleryAutoPostJob === 'object')
-      ? data.galleryAutoPostJob
-      : null;
   }
 
-  async upsertGalleryAutoPostJob(userId: string, job: Record<string, unknown> | null) {
-    if (!this.isConfigured() || !userId) return;
-    let existing: any = null;
+  async getGalleryAutoPostJob(userId: string) {
+    if (!this.isConfigured() || !userId) return null;
+    const row = await this.getGalleryJobRow(galleryJobKey(userId)) ?? await this.getGalleryJobRow(userId);
+    return row?.data?.galleryAutoPostJob ?? null;
+  }
+
+  private async writeGalleryJobRow(key: string, data: GalleryJobRow['data'], updatedAt: string, previousAt?: string) {
     try {
-      existing = await this.getSingleRow<any>('dott_autopost_jobs', { user_id: `eq.${userId}` });
+      const rows = previousAt
+        ? await this.request<GalleryJobRow[]>('PATCH', 'dott_autopost_jobs', {
+            params: { user_id: `eq.${key}`, updated_at: `eq.${previousAt}` },
+            prefer: 'return=representation',
+            body: { data, updated_at: updatedAt },
+          })
+        : await this.request<GalleryJobRow[]>('POST', 'dott_autopost_jobs', {
+            params: { on_conflict: 'user_id' },
+            prefer: 'resolution=ignore-duplicates,return=representation',
+            body: [{ user_id: key, active: false, data, updated_at: updatedAt }],
+          });
+      return rows.length > 0;
     } catch (error) {
       if (!this.hasDatabaseFallback()) throw error;
-      const rows = await this.databaseQuery<any>('select * from public.dott_autopost_jobs where user_id = $1 limit 1', [userId]);
-      existing = rows[0] ?? null;
+      const rows = previousAt
+        ? await this.databaseQuery(
+            'update public.dott_autopost_jobs set data=$2::jsonb, updated_at=$3 where user_id=$1 and updated_at=$4 returning user_id',
+            [key, JSON.stringify(data), updatedAt, previousAt],
+          )
+        : await this.databaseQuery(
+            `insert into public.dott_autopost_jobs (user_id, active, data, updated_at)
+             values ($1, false, $2::jsonb, $3) on conflict (user_id) do nothing returning user_id`,
+            [key, JSON.stringify(data), updatedAt],
+          );
+      return rows.length > 0;
     }
-    const data = existing?.data && typeof existing.data === 'object' ? { ...existing.data } : {};
-    if (job) data.galleryAutoPostJob = sanitizeJson(job) ?? {};
-    else delete data.galleryAutoPostJob;
-    const row = {
-      user_id: userId,
-      active: existing?.active ?? false,
-      next_run: existing?.next_run ?? null,
-      reels_next_run: existing?.reels_next_run ?? null,
-      story_next_run: existing?.story_next_run ?? null,
-      trend_next_run: existing?.trend_next_run ?? null,
-      data,
-      updated_at: NOW(),
-    };
-    try {
-      await this.request('POST', 'dott_autopost_jobs', {
-        params: { on_conflict: 'user_id' },
-        prefer: 'resolution=merge-duplicates,return=minimal',
-        body: [row],
-      });
-    } catch (error) {
-      if (!this.hasDatabaseFallback()) throw error;
-      await this.databaseQuery(
-        `insert into public.dott_autopost_jobs
-          (user_id, active, next_run, reels_next_run, story_next_run, trend_next_run, data, updated_at)
-         values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
-         on conflict (user_id) do update set
-          data = excluded.data, updated_at = excluded.updated_at`,
-        [row.user_id, row.active, row.next_run, row.reels_next_run, row.story_next_run, row.trend_next_run, JSON.stringify(row.data), row.updated_at],
-      );
+  }
+
+  async updateGalleryAutoPostJob(userId: string, change: (current: GalleryJob | null) => GalleryJob | null) {
+    if (!this.isConfigured() || !userId) return null;
+    // The regular scheduler replaces its own job payload. A separate row also
+    // lets overlapping workers claim gallery posts with a conditional write.
+    const key = galleryJobKey(userId);
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const row = await this.getGalleryJobRow(key);
+      const previous = row ?? await this.getGalleryJobRow(userId);
+      const current = previous?.data?.galleryAutoPostJob ?? null;
+      const next = change(current);
+      if (next === current && (row || !current)) return current;
+      const updatedAt = row ? new Date(Math.max(Date.now(), Date.parse(row.updated_at) + 1)).toISOString() : NOW();
+      if (await this.writeGalleryJobRow(key, { galleryAutoPostJob: next }, updatedAt, row?.updated_at)) return next;
     }
+    throw new Error('Gallery rotation changed concurrently; please retry.');
   }
 
   async getNatureRotation(userId: string) {
@@ -1793,17 +1806,18 @@ class SupabaseFallbackService {
 
   async getDueGalleryAutoPostUsers(now: number) {
     if (!this.isConfigured()) return [] as string[];
-    const rows = await this.request<any[]>('GET', 'dott_autopost_jobs', {
-      params: { select: 'user_id,data', limit: 500 },
+    const rows = await this.request<GalleryJobRow[]>('GET', 'dott_autopost_jobs', {
+      params: { select: 'user_id,data', or: '(user_id.like.gallery:*,data->galleryAutoPostJob.not.is.null)', limit: 500 },
     });
     if (!Array.isArray(rows)) return [];
-    return rows.filter(row => {
-      const rowData = typeof row?.data === 'string' ? (() => {
-        try { return JSON.parse(row.data); } catch { return {}; }
-      })() : row?.data;
-      const job = rowData?.galleryAutoPostJob;
-      return job?.active === true && Number(job.nextRunAt ?? 0) <= now;
-    }).map(row => String(row.user_id ?? '')).filter(Boolean);
+    const byKey = new Map(rows.map(row => [row.user_id, row.data?.galleryAutoPostJob]));
+    return rows.flatMap(row => {
+      const dedicated = row.user_id.startsWith('gallery:');
+      if (!dedicated && byKey.has(galleryJobKey(row.user_id))) return [];
+      const job = byKey.get(row.user_id);
+      if (!job?.active || job.nextRunAt == null || job.nextRunAt > now) return [];
+      return [dedicated ? row.user_id.slice('gallery:'.length) : row.user_id];
+    });
   }
 
   async getActiveAutopostJobs(limit = 500) {
