@@ -351,17 +351,7 @@ export async function getActivityHeatmap(scope?: AnalyticsScope, days = 14): Pro
   const limitValue = Math.max(days, 7);
   const minDate = new Date(Date.now() - limitValue * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
   const merged = new Map<string, ActivityHeatmapDaily>();
-  try {
-    const candidateRows = await Promise.all(
-      buildScopeCandidates(scope).map(candidate => readActivityHeatmapScope(candidate, limitValue)),
-    );
-    candidateRows.forEach(rows => {
-      rows.forEach(row => mergeActivityHeatmapRow(merged, row.date, row));
-    });
-  } catch (error) {
-    console.warn('Firestore activity heatmap fetch failed', error);
-  }
-
+  let supabaseReadSucceeded = false;
   try {
     const candidates = buildScopeCandidates(scope);
     const [supabaseRows, liveSocialRows] = await Promise.all([
@@ -372,6 +362,7 @@ export async function getActivityHeatmap(scope?: AnalyticsScope, days = 14): Pro
         ),
       ),
     ]);
+    supabaseReadSucceeded = true;
     supabaseRows.forEach(rows => {
       rows.forEach(row => mergeActivityHeatmapRow(merged, row.date, row));
     });
@@ -389,6 +380,22 @@ export async function getActivityHeatmap(scope?: AnalyticsScope, days = 14): Pro
     });
   } catch (error) {
     console.warn('Supabase activity heatmap fetch failed', error);
+  }
+
+  // Supabase is the configured primary store. Fall back to Firestore only if
+  // Supabase is unavailable, rather than querying Firestore on every dashboard
+  // refresh when the primary store legitimately has no rows yet.
+  if (!supabasePrimary || !supabaseFallbackService.isConfigured() || !supabaseReadSucceeded) {
+    try {
+      const candidateRows = await Promise.all(
+        buildScopeCandidates(scope).map(candidate => readActivityHeatmapScope(candidate, limitValue)),
+      );
+      candidateRows.forEach(rows => {
+        rows.forEach(row => mergeActivityHeatmapRow(merged, row.date, row));
+      });
+    } catch (error) {
+      console.warn('Firestore activity heatmap fallback failed', error);
+    }
   }
 
   try {
@@ -421,17 +428,22 @@ async function readSummaryWithFallback<T extends Record<string, unknown>>(
 ): Promise<T> {
   const candidates = buildScopeCandidates(scope);
   let firstSeen: T | null = null;
+  let supabaseReadSucceeded = false;
 
   if (supabasePrimary && supabaseMetric) {
     for (const candidate of candidates) {
       try {
         const primary = (await supabaseFallbackService.getMetricSummary(supabaseMetric, candidate)) as T | null;
+        supabaseReadSucceeded = true;
         if (!primary) continue;
         if (!firstSeen) firstSeen = primary;
         if (hasPositiveMetric(primary, positiveKeys)) return primary;
       } catch (error) {
         console.warn(`[analytics] supabase primary summary fetch failed for ${supabaseMetric}`, error);
       }
+    }
+    if (supabaseReadSucceeded && supabaseFallbackService.isConfigured()) {
+      return (firstSeen ?? {}) as T;
     }
   }
 
@@ -505,6 +517,75 @@ export class AnalyticsService {
       };
     }
 
+    // Dashboard reads use Supabase first. Firestore is retained below as a
+    // legacy fallback, but must not be the first stop: repeated dashboard
+    // listeners were exhausting Firestore read quota and blanking the UI.
+    let orgId: string | undefined;
+    try {
+      const profile = await supabaseFallbackService.getProfile(userId);
+      const userData = (profile?.userData ?? {}) as Record<string, unknown>;
+      const crmData = (profile?.crmData ?? {}) as Record<string, unknown>;
+      const data = (profile?.data ?? {}) as Record<string, unknown>;
+      const storedOrgId = userData.orgId ?? crmData.orgId ?? data.orgId;
+      if (typeof storedOrgId === 'string' && storedOrgId.trim()) orgId = storedOrgId.trim();
+    } catch (error) {
+      console.warn('[analytics] Supabase profile scope lookup failed; using user scope', error);
+    }
+
+    const metricScopes: AnalyticsScope[] = [
+      ...(orgId ? [{ orgId, userId }] : []),
+      { userId },
+    ];
+    let supabaseMetricsReadSucceeded = false;
+    for (const scope of metricScopes) {
+      try {
+        const rows = await supabaseFallbackService.getMetricDailyRows('dashboardDaily', scope, 14);
+        supabaseMetricsReadSucceeded = true;
+        if (!rows.length) continue;
+        const history = rows
+          .map(row => {
+            const counters = row.counters as Record<string, unknown>;
+            const samples = Number(counters.samples ?? 1) || 1;
+            return {
+              date: row.date,
+              leads: Math.round(Number(counters.leads ?? 0) / samples),
+              engagement: Math.round(Number(counters.engagement ?? 0) / samples),
+              conversions: Math.round(Number(counters.conversions ?? 0) / samples),
+              feedbackScore: Number(((Number(counters.feedbackScore ?? 0) / samples) || 0).toFixed(1)),
+            };
+          })
+          .reverse();
+        if (!history.length) continue;
+        const divisor = history.length;
+        return {
+          leads: Math.round(history.reduce((sum, day) => sum + day.leads, 0) / divisor),
+          engagement: Math.round(history.reduce((sum, day) => sum + day.engagement, 0) / divisor),
+          conversions: Math.round(history.reduce((sum, day) => sum + day.conversions, 0) / divisor),
+          feedbackScore: Math.min(
+            5,
+            Number((history.reduce((sum, day) => sum + day.feedbackScore, 0) / divisor).toFixed(1)),
+          ),
+          jobBreakdown: { active: 0, queued: 0, failed: 0 },
+          recentJobs: [],
+          history,
+        };
+      } catch (error) {
+        console.warn('[analytics] Supabase dashboard metrics unavailable; trying next source', error);
+      }
+    }
+
+    if (supabaseMetricsReadSucceeded && supabaseFallbackService.isConfigured()) {
+      return {
+        leads: 0,
+        engagement: 0,
+        conversions: 0,
+        feedbackScore: 0,
+        jobBreakdown: { active: 0, queued: 0, failed: 0 },
+        recentJobs: [],
+        history: [],
+      };
+    }
+
     try {
       const jobsSnap = await firestore
         .collection('automations')
@@ -537,7 +618,7 @@ export class AnalyticsService {
 
       const historySnap = await firestore
         .collection('analytics')
-        .doc(userId)
+        .doc(orgId ?? userId)
         .collection('daily')
         .orderBy('date', 'desc')
         .limit(14)

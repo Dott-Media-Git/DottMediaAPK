@@ -206,8 +206,8 @@ const buildAuthHeader = async (userId: string) => {
   return headers;
 };
 
-export const fetchAnalytics = async (userId: string): Promise<DashboardAnalytics | null> => {
-  const endpoint = buildApiUrl('/api/analytics');
+export const fetchAnalytics = async (userId: string, scopeId?: string): Promise<DashboardAnalytics | null> => {
+  const endpoint = buildApiUrl(appendScope('/api/analytics', scopeId));
   if (!endpoint) {
     return null;
   }
@@ -218,26 +218,30 @@ export const fetchAnalytics = async (userId: string): Promise<DashboardAnalytics
     return null;
   }
 
-  const response = await fetch(endpoint, {
-    headers
-  });
+  try {
+    const response = await fetch(endpoint, {
+      headers: { ...headers, 'Cache-Control': 'no-cache' },
+    });
 
-  if (!response.ok) {
-    console.warn('Failed to fetch analytics', response.status);
+    if (!response.ok) {
+      console.warn('Failed to fetch analytics', response.status);
+      return null;
+    }
+
+    const payload = await response.json();
+    if (!payload.analytics) return null;
+    return {
+      ...payload.analytics,
+      recentJobs: (payload.analytics.recentJobs ?? []).map((job: DashboardAnalytics['recentJobs'][number]) => ({
+        ...job,
+        updatedAt: job.updatedAt ?? undefined
+      })),
+      history: payload.analytics.history ?? []
+    };
+  } catch (error) {
+    console.warn('Analytics request could not reach the server', error);
     return null;
   }
-
-  const payload = await response.json();
-  if (!payload.analytics) return null;
-  const analytics: DashboardAnalytics = {
-    ...payload.analytics,
-    recentJobs: (payload.analytics.recentJobs ?? []).map((job: DashboardAnalytics['recentJobs'][number]) => ({
-      ...job,
-      updatedAt: job.updatedAt ?? undefined
-    })),
-    history: payload.analytics.history ?? []
-  };
-  return analytics;
 };
 
 export const subscribeAnalytics = (
@@ -246,82 +250,25 @@ export const subscribeAnalytics = (
   onError?: (err: unknown) => void,
   scopeId?: string
 ): Unsubscribe | null => {
-  if (!isFirebaseEnabled || !realtimeDb) return null;
-
-  const dailyOwner = scopeId ?? userId;
-  const dailyRef = query(
-    collection(realtimeDb, 'analytics', dailyOwner, 'daily'),
-    orderBy('date', 'desc'),
-    limit(14)
-  );
-  const jobsRef = query(
-    collection(realtimeDb, 'automations', userId, 'jobs'),
-    orderBy('updatedAt', 'desc'),
-    limit(15)
-  );
-
-  let history: DashboardAnalytics['history'] = [];
-  let jobBreakdown: DashboardAnalytics['jobBreakdown'] = { active: 0, queued: 0, failed: 0 };
-  let recentJobs: DashboardAnalytics['recentJobs'] = [];
-
-  const emit = () => {
-    const latest = history[0];
-    if (!latest) return;
-    onData({
-      leads: latest.leads,
-      engagement: latest.engagement,
-      conversions: latest.conversions,
-      feedbackScore: latest.feedbackScore,
-      jobBreakdown,
-      recentJobs,
-      history: [...history].reverse(), // chronological
-    });
+  if (!userId) return null;
+  let active = true;
+  let inFlight = false;
+  const refresh = async () => {
+    if (!active || inFlight) return;
+    inFlight = true;
+    try {
+      const payload = await fetchAnalytics(userId, scopeId);
+      if (active && payload) onData(payload);
+    } catch (error) {
+      if (active) onError?.(error);
+    } finally {
+      inFlight = false;
+    }
   };
-
-  const unsubDaily = onSnapshot(
-    dailyRef,
-    snap => {
-      history = snap.docs.map(doc => {
-        const data = doc.data() as any;
-        const samples = Number(data.samples ?? 1) || 1;
-        return {
-          date: (data.date as string) ?? doc.id,
-          leads: Math.round(Number(data.leads ?? 0) / samples),
-          engagement: Math.round(Number(data.engagement ?? 0) / samples),
-          conversions: Math.round(Number(data.conversions ?? 0) / samples),
-          feedbackScore: Number(((Number(data.feedbackScore ?? 0) / samples) || 0).toFixed(1)),
-        };
-      });
-      emit();
-    },
-    err => onError?.(err)
-  );
-
-  const unsubJobs = onSnapshot(
-    jobsRef,
-    snap => {
-      jobBreakdown = { active: 0, queued: 0, failed: 0 };
-      recentJobs = snap.docs.map(doc => {
-        const data = doc.data() as any;
-        const status = (data.status as string | undefined)?.toLowerCase() ?? 'queued';
-        if (status === 'active') jobBreakdown.active += 1;
-        else if (status === 'failed') jobBreakdown.failed += 1;
-        else jobBreakdown.queued += 1;
-        return {
-          jobId: (data.jobId as string) ?? doc.id,
-          scenarioId: data.scenarioId as string | undefined,
-          status,
-          updatedAt: data.updatedAt ? new Date(data.updatedAt.seconds * 1000).toISOString() : undefined,
-        };
-      });
-      emit();
-    },
-    err => onError?.(err)
-  );
-
+  const timer = setInterval(() => void refresh(), 30000);
   return () => {
-    unsubDaily();
-    unsubJobs();
+    active = false;
+    clearInterval(timer);
   };
 };
 
@@ -453,13 +400,11 @@ export const fetchOrgDashboardAnalytics = async (
   scopeId: string | undefined,
   fallbackScopeId?: string
 ): Promise<DashboardAnalytics | null> => {
-  if (!isFirebaseEnabled || !realtimeDb || !scopeId) return null;
-  const primaryScopeKey = resolveScopeKey(scopeId);
-  const fallbackScopeKey = fallbackScopeId ? resolveScopeKey(fallbackScopeId) : '';
-  const primary = await loadOrgDashboardScope(primaryScopeKey);
-  if (!fallbackScopeKey || fallbackScopeKey === primaryScopeKey) return primary;
-  const fallback = await loadOrgDashboardScope(fallbackScopeKey);
-  return dashboardActivityScore(fallback) > dashboardActivityScore(primary) ? fallback : primary;
+  const userId = fallbackScopeId || scopeId;
+  if (!userId) return null;
+  // The backend resolves the caller's organization scope from the saved
+  // profile and reads Supabase first. Avoid direct Firestore dashboard reads.
+  return fetchAnalytics(userId);
 };
 
 export const subscribeOrgDashboardAnalytics = (
@@ -468,120 +413,26 @@ export const subscribeOrgDashboardAnalytics = (
   onError?: (err: unknown) => void,
   fallbackScopeId?: string
 ): Unsubscribe | null => {
-  if (!isFirebaseEnabled || !realtimeDb || !scopeId) return null;
-  const primaryScopeKey = resolveScopeKey(scopeId);
-  const fallbackScopeKey = fallbackScopeId ? resolveScopeKey(fallbackScopeId) : '';
-  const inboundRef = query(
-    collection(realtimeDb, 'analytics', primaryScopeKey, 'inboundDaily'),
-    orderBy('date', 'desc'),
-    limit(14)
-  );
-  const outboundRef = query(
-    collection(realtimeDb, 'analytics', primaryScopeKey, 'outboundDaily'),
-    orderBy('date', 'desc'),
-    limit(14)
-  );
-  const webRef = query(
-    collection(realtimeDb, 'analytics', primaryScopeKey, 'webLeadsDaily'),
-    orderBy('date', 'desc'),
-    limit(14)
-  );
-
-  let inbound: InboundDailyDoc[] = [];
-  let outbound: OutboundDailyDoc[] = [];
-  let webLeads: WebLeadDailyDoc[] = [];
-  let fallbackInbound: InboundDailyDoc[] = [];
-  let fallbackOutbound: OutboundDailyDoc[] = [];
-  let fallbackWebLeads: WebLeadDailyDoc[] = [];
-
-  const emit = () => {
-    const primary = buildOrgDashboard(inbound, outbound, webLeads);
-    const fallback = buildOrgDashboard(fallbackInbound, fallbackOutbound, fallbackWebLeads);
-    const preferred =
-      dashboardActivityScore(fallback) > dashboardActivityScore(primary) ? fallback : primary;
-    onData(preferred);
+  const userId = fallbackScopeId || scopeId;
+  if (!userId) return null;
+  let active = true;
+  let inFlight = false;
+  const refresh = async () => {
+    if (!active || inFlight) return;
+    inFlight = true;
+    try {
+      const payload = await fetchOrgDashboardAnalytics(scopeId, userId);
+      if (active && payload) onData(payload);
+    } catch (error) {
+      if (active) onError?.(error);
+    } finally {
+      inFlight = false;
+    }
   };
-
-  const unsubInbound = onSnapshot(
-    inboundRef,
-    snap => {
-      inbound = snap.docs.map(doc => ({ date: doc.id, ...(doc.data() as InboundDailyDoc) }));
-      emit();
-    },
-    err => onError?.(err)
-  );
-  const unsubOutbound = onSnapshot(
-    outboundRef,
-    snap => {
-      outbound = snap.docs.map(doc => ({ date: doc.id, ...(doc.data() as OutboundDailyDoc) }));
-      emit();
-    },
-    err => onError?.(err)
-  );
-  const unsubWeb = onSnapshot(
-    webRef,
-    snap => {
-      webLeads = snap.docs.map(doc => ({ date: doc.id, ...(doc.data() as WebLeadDailyDoc) }));
-      emit();
-    },
-    err => onError?.(err)
-  );
-  if (!fallbackScopeKey || fallbackScopeKey === primaryScopeKey) {
-    return () => {
-      unsubInbound();
-      unsubOutbound();
-      unsubWeb();
-    };
-  }
-
-  const fallbackInboundRef = query(
-    collection(realtimeDb, 'analytics', fallbackScopeKey, 'inboundDaily'),
-    orderBy('date', 'desc'),
-    limit(14)
-  );
-  const fallbackOutboundRef = query(
-    collection(realtimeDb, 'analytics', fallbackScopeKey, 'outboundDaily'),
-    orderBy('date', 'desc'),
-    limit(14)
-  );
-  const fallbackWebRef = query(
-    collection(realtimeDb, 'analytics', fallbackScopeKey, 'webLeadsDaily'),
-    orderBy('date', 'desc'),
-    limit(14)
-  );
-
-  const unsubFallbackInbound = onSnapshot(
-    fallbackInboundRef,
-    snap => {
-      fallbackInbound = snap.docs.map(doc => ({ date: doc.id, ...(doc.data() as InboundDailyDoc) }));
-      emit();
-    },
-    err => onError?.(err)
-  );
-  const unsubFallbackOutbound = onSnapshot(
-    fallbackOutboundRef,
-    snap => {
-      fallbackOutbound = snap.docs.map(doc => ({ date: doc.id, ...(doc.data() as OutboundDailyDoc) }));
-      emit();
-    },
-    err => onError?.(err)
-  );
-  const unsubFallbackWeb = onSnapshot(
-    fallbackWebRef,
-    snap => {
-      fallbackWebLeads = snap.docs.map(doc => ({ date: doc.id, ...(doc.data() as WebLeadDailyDoc) }));
-      emit();
-    },
-    err => onError?.(err)
-  );
-
+  const timer = setInterval(() => void refresh(), 30000);
   return () => {
-    unsubInbound();
-    unsubOutbound();
-    unsubWeb();
-    unsubFallbackInbound();
-    unsubFallbackOutbound();
-    unsubFallbackWeb();
+    active = false;
+    clearInterval(timer);
   };
 };
 
@@ -643,40 +494,26 @@ export const subscribeOutboundStats = (
   onError?: (err: unknown) => void,
   fallbackScopeId?: string
 ): Unsubscribe | null => {
-  if (!isFirebaseEnabled || !realtimeDb) return null;
-  const primaryScopeKey = resolveScopeKey(scopeId);
-  const fallbackScopeKey = fallbackScopeId ? resolveScopeKey(fallbackScopeId) : '';
-  const summaryRef = doc(realtimeDb, 'analytics', primaryScopeKey, 'summaries', 'outbound');
-  let primary = parseOutboundSummary({});
-  let fallback = parseOutboundSummary({});
-  const emit = () => {
-    const preferred =
-      outboundStatsScore(fallback) > outboundStatsScore(primary) ? fallback : primary;
-    onData(preferred);
+  const userId = fallbackScopeId || scopeId;
+  if (!userId) return null;
+  let active = true;
+  let inFlight = false;
+  const refresh = async () => {
+    if (!active || inFlight) return;
+    inFlight = true;
+    try {
+      const stats = await fetchOutboundStats(userId, scopeId);
+      if (active && stats) onData(stats);
+    } catch (error) {
+      if (active) onError?.(error);
+    } finally {
+      inFlight = false;
+    }
   };
-  const unsubPrimary = onSnapshot(
-    summaryRef,
-    snap => {
-      primary = parseOutboundSummary(snap.data() ?? {});
-      emit();
-    },
-    err => onError?.(err)
-  );
-  if (!fallbackScopeKey || fallbackScopeKey === primaryScopeKey) {
-    return unsubPrimary;
-  }
-  const fallbackRef = doc(realtimeDb, 'analytics', fallbackScopeKey, 'summaries', 'outbound');
-  const unsubFallback = onSnapshot(
-    fallbackRef,
-    snap => {
-      fallback = parseOutboundSummary(snap.data() ?? {});
-      emit();
-    },
-    err => onError?.(err)
-  );
+  const timer = setInterval(() => void refresh(), 30000);
   return () => {
-    unsubPrimary();
-    unsubFallback();
+    active = false;
+    clearInterval(timer);
   };
 };
 
@@ -775,28 +612,7 @@ export const fetchActivityHeatmap = (userId?: string, scopeId?: string, days = 1
         }))
       : [];
 
-    if (activityHeatmapScore(normalizedApiRows) > 0 || !isFirebaseEnabled || !realtimeDb) {
-      return normalizedApiRows;
-    }
-
-    try {
-      const scopeKeys = Array.from(new Set([resolveScopeKey(scopeId), resolveScopeKey(userId)].filter(Boolean)));
-      const candidateRows = await Promise.all(
-        scopeKeys.map(scopeKey => loadActivityHeatmapScope(scopeKey, Math.max(days, 7))),
-      );
-      const merged = new Map<string, ActivityHeatmapDaily>();
-      candidateRows.forEach(rows => {
-        rows.forEach(row => mergeActivityHeatmapRow(merged, row.date, row));
-      });
-      const rows = Array.from(merged.values())
-        .sort((a, b) => `${a.date}`.localeCompare(`${b.date}`))
-        .slice(-Math.max(days, 7));
-
-      return activityHeatmapScore(rows) > 0 ? rows : normalizedApiRows;
-    } catch (error) {
-      console.warn('Activity heatmap fetch fallback failed', error);
-      return normalizedApiRows;
-    }
+    return normalizedApiRows;
   });
 
 export const subscribeWebLeadStats = (
@@ -804,19 +620,26 @@ export const subscribeWebLeadStats = (
   onData: (stats: WebLeadStats) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe | null => {
-  if (!isFirebaseEnabled || !realtimeDb) return null;
-  const summaryRef = doc(realtimeDb, 'analytics', resolveScopeKey(scopeId), 'summaries', 'webLeads');
-  return onSnapshot(
-    summaryRef,
-    snap => {
-      const data = (snap.data() ?? {}) as any;
-      const leads = Number(data.leads ?? 0);
-      const messages = Number(data.messages ?? 0);
-      const conversionRate = messages ? leads / messages : leads ? 1 : 0;
-      onData({ leads, messages, conversionRate: Number(conversionRate.toFixed(2)) });
-    },
-    err => onError?.(err)
-  );
+  if (!scopeId) return null;
+  let active = true;
+  let inFlight = false;
+  const refresh = async () => {
+    if (!active || inFlight) return;
+    inFlight = true;
+    try {
+      const stats = await fetchWebLeadStats(scopeId, scopeId);
+      if (active && stats) onData(stats);
+    } catch (error) {
+      if (active) onError?.(error);
+    } finally {
+      inFlight = false;
+    }
+  };
+  const timer = setInterval(() => void refresh(), 30000);
+  return () => {
+    active = false;
+    clearInterval(timer);
+  };
 };
 
 const buildActivityHeatmap = (
@@ -981,130 +804,25 @@ export const subscribeLiveActivityHeatmap = (
   fallbackScopeId?: string,
   days = 14,
 ): Unsubscribe | null => {
-  if (!isFirebaseEnabled || !realtimeDb) return null;
-
-  const scopeKey = resolveScopeKey(scopeId);
-  const fallbackScopeKey = fallbackScopeId ? resolveScopeKey(fallbackScopeId) : '';
-  const dayLimit = Math.max(days, 7);
-  const webTrafficRef = query(
-    collection(realtimeDb, 'analytics', scopeKey, 'webTrafficDaily'),
-    orderBy('date', 'desc'),
-    limit(dayLimit)
-  );
-  const outboundRef = query(
-    collection(realtimeDb, 'analytics', scopeKey, 'outboundDaily'),
-    orderBy('date', 'desc'),
-    limit(dayLimit)
-  );
-  const engagementRef = query(
-    collection(realtimeDb, 'analytics', scopeKey, 'engagementDaily'),
-    orderBy('date', 'desc'),
-    limit(dayLimit)
-  );
-
-  let webTraffic: WebTrafficDailyDoc[] = [];
-  let outbound: OutboundDailyDoc[] = [];
-  let engagement: EngagementDailyDoc[] = [];
-  let fallbackWebTraffic: WebTrafficDailyDoc[] = [];
-  let fallbackOutbound: OutboundDailyDoc[] = [];
-  let fallbackEngagement: EngagementDailyDoc[] = [];
-
-  const emit = () => {
-    const primaryRows = buildActivityHeatmap(webTraffic, outbound, engagement, dayLimit);
-    const fallbackRows = buildActivityHeatmap(
-      fallbackWebTraffic,
-      fallbackOutbound,
-      fallbackEngagement,
-      dayLimit,
-    );
-    const preferredRows =
-      activityHeatmapScore(fallbackRows) > activityHeatmapScore(primaryRows)
-        ? fallbackRows
-        : primaryRows;
-    onData(preferredRows);
+  const userId = fallbackScopeId || scopeId;
+  if (!userId) return null;
+  let active = true;
+  let inFlight = false;
+  const refresh = async () => {
+    if (!active || inFlight) return;
+    inFlight = true;
+    try {
+      const rows = await fetchActivityHeatmap(userId, scopeId, days);
+      if (active) onData(rows);
+    } catch (error) {
+      if (active) onError?.(error);
+    } finally {
+      inFlight = false;
+    }
   };
-
-  const unsubWebTraffic = onSnapshot(
-    webTrafficRef,
-    snap => {
-      webTraffic = snap.docs.map(doc => ({ date: doc.id, ...(doc.data() as WebTrafficDailyDoc) }));
-      emit();
-    },
-    err => onError?.(err)
-  );
-
-  const unsubOutbound = onSnapshot(
-    outboundRef,
-    snap => {
-      outbound = snap.docs.map(doc => ({ date: doc.id, ...(doc.data() as OutboundDailyDoc) }));
-      emit();
-    },
-    err => onError?.(err)
-  );
-
-  const unsubEngagement = onSnapshot(
-    engagementRef,
-    snap => {
-      engagement = snap.docs.map(doc => ({ date: doc.id, ...(doc.data() as EngagementDailyDoc) }));
-      emit();
-    },
-    err => onError?.(err)
-  );
-  if (!fallbackScopeKey || fallbackScopeKey === scopeKey) {
-    return () => {
-      unsubWebTraffic();
-      unsubOutbound();
-      unsubEngagement();
-    };
-  }
-
-  const fallbackWebTrafficRef = query(
-    collection(realtimeDb, 'analytics', fallbackScopeKey, 'webTrafficDaily'),
-    orderBy('date', 'desc'),
-    limit(dayLimit)
-  );
-  const fallbackOutboundRef = query(
-    collection(realtimeDb, 'analytics', fallbackScopeKey, 'outboundDaily'),
-    orderBy('date', 'desc'),
-    limit(dayLimit)
-  );
-  const fallbackEngagementRef = query(
-    collection(realtimeDb, 'analytics', fallbackScopeKey, 'engagementDaily'),
-    orderBy('date', 'desc'),
-    limit(dayLimit)
-  );
-
-  const unsubFallbackWebTraffic = onSnapshot(
-    fallbackWebTrafficRef,
-    snap => {
-      fallbackWebTraffic = snap.docs.map(doc => ({ date: doc.id, ...(doc.data() as WebTrafficDailyDoc) }));
-      emit();
-    },
-    err => onError?.(err)
-  );
-  const unsubFallbackOutbound = onSnapshot(
-    fallbackOutboundRef,
-    snap => {
-      fallbackOutbound = snap.docs.map(doc => ({ date: doc.id, ...(doc.data() as OutboundDailyDoc) }));
-      emit();
-    },
-    err => onError?.(err)
-  );
-  const unsubFallbackEngagement = onSnapshot(
-    fallbackEngagementRef,
-    snap => {
-      fallbackEngagement = snap.docs.map(doc => ({ date: doc.id, ...(doc.data() as EngagementDailyDoc) }));
-      emit();
-    },
-    err => onError?.(err)
-  );
-
+  const timer = setInterval(() => void refresh(), 30000);
   return () => {
-    unsubWebTraffic();
-    unsubOutbound();
-    unsubEngagement();
-    unsubFallbackWebTraffic();
-    unsubFallbackOutbound();
-    unsubFallbackEngagement();
+    active = false;
+    clearInterval(timer);
   };
 };
