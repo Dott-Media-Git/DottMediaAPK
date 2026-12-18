@@ -2,7 +2,7 @@ import axios from 'axios';
 import sharp from 'sharp';
 import { carMarketAdsAccountId as adAccountId } from './carMarketAdsAccount.js';
 import { isProvidenceImportCaption } from './carmarketVehicleSelection.js';
-import { buildCarMarketWebsiteCreative, carMarketWebsite, carMarketWebsiteHeadline } from './metaAdsRotationWebsite.js';
+import { buildCarMarketWebsiteCreative, getCarMarketListingUrl, carMarketWebsiteHeadline } from './metaAdsRotationWebsite.js';
 import type { RotationPost } from './metaAdsRotationPlan.js';
 import type { RotationMetaClient } from './metaAdsRotationRunner.js';
 
@@ -56,12 +56,14 @@ export async function connectCarMarketRotation(input: { pageId: string; userToke
   ]);
   const facebookPosts: RotationPost[] = (facebookMedia.data ?? [])
     .filter((post: { id: string; full_picture?: string; message?: string }) =>
-      post.full_picture && post.id.startsWith(`${page.id}_`) && !isProvidenceImportCaption(post.message))
+      post.full_picture && post.id.startsWith(`${page.id}_`) && !isProvidenceImportCaption(post.message) &&
+      getCarMarketListingUrl(post.message))
     .map((post: { id: string }) => ({ id: post.id, platform: 'facebook' }));
   const instagramPosts: RotationPost[] = (instagramMedia.data ?? [])
     .filter((post: { id: string; media_type: string; boost_eligibility_info?: { eligible_for_boost?: boolean }; caption?: string }) =>
       /^\d+$/.test(post.id) && ['IMAGE', 'CAROUSEL_ALBUM'].includes(post.media_type) &&
-      post.boost_eligibility_info?.eligible_for_boost !== false && !isProvidenceImportCaption(post.caption))
+      post.boost_eligibility_info?.eligible_for_boost !== false && !isProvidenceImportCaption(post.caption) &&
+      getCarMarketListingUrl(post.caption))
     .map((post: { id: string }) => ({ id: post.id, platform: 'instagram' }));
 
   const setActive = async (id: string) => {
@@ -87,6 +89,7 @@ export async function connectCarMarketRotation(input: { pageId: string; userToke
     return stored.hash;
   };
 
+  const expectedListingUrls = new Map<RotationPost['platform'], string>();
   const clientFor = (posts: { facebookPost: RotationPost; instagramPost: RotationPost }): RotationMetaClient => ({
     async verify() {
       if (!facebookPosts.some(post => post.id === posts.facebookPost.id) ||
@@ -131,6 +134,9 @@ export async function connectCarMarketRotation(input: { pageId: string; userToke
           : post.children?.data?.find((item: { media_type: string; media_url?: string }) =>
             item.media_type === 'IMAGE' && item.media_url)?.media_url;
       if (!imageUrl) throw new Error(`The selected ${platform} post has no image for its website ad.`);
+      const listingUrl = getCarMarketListingUrl(platform === 'facebook' ? post.message : post.caption);
+      if (!listingUrl) throw new Error(`The selected ${platform} post does not link to a CarMarketplace listing.`);
+      expectedListingUrls.set(platform, listingUrl);
       const imageHash = await uploadPostImage(imageUrl);
       const result = await write(`${adAccountId}/adcreatives`, {
         name: `${carMarketWebsiteHeadline} • ${platform} • ${postId}`,
@@ -138,6 +144,7 @@ export async function connectCarMarketRotation(input: { pageId: string; userToke
           pageId: page.id,
           instagramId: platform === 'instagram' ? instagram.id : undefined,
           imageHash,
+          listingUrl,
           caption: platform === 'facebook' ? post.message : post.caption,
         })),
       });
@@ -182,8 +189,8 @@ export async function connectCarMarketRotation(input: { pageId: string; userToke
           Math.floor(Date.parse(set.start_time) / 1000) === Math.floor(Date.parse(plan.startTime) / 1000) &&
           Math.floor(Date.parse(set.end_time) / 1000) === Math.floor(Date.parse(plan.endTime) / 1000) &&
           set.ads?.data.length === 1 && ad?.status === 'PAUSED' &&
-          link?.link === carMarketWebsite && link.name === carMarketWebsiteHeadline &&
-          link.call_to_action?.value?.link === carMarketWebsite;
+          link?.link === expectedListingUrls.get(platform) && link.name === carMarketWebsiteHeadline &&
+          link.call_to_action?.value?.link === expectedListingUrls.get(platform);
       }));
       if (adSets.length !== 2 || !confirmed) throw new Error('Meta did not confirm the website links, placements, or schedules.');
     },
