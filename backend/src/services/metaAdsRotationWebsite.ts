@@ -1,6 +1,8 @@
 const listingIdPattern = /^usr_\d{13}_[a-f0-9-]{36}$/i;
 
 export const carMarketWebsiteHeadline = 'View this vehicle';
+// Kept for legacy callers while new Car Market Place ads use direct listings.
+export const carMarketWebsite = 'https://cmp.dott-media.org/';
 
 /** Return only canonical, public CarMarketplace listing URLs from post copy. */
 export function getCarMarketListingUrl(text: string | undefined): string | null {

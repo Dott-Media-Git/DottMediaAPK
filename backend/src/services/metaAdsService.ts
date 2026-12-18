@@ -6,7 +6,7 @@ import { firestore } from '../db/firestore.js';
 import { supabaseFallbackService } from './supabaseFallbackService.js';
 import { carMarketAdsAccountId, carMarketAdsOwnerId } from './carMarketAdsAccount.js';
 import { summarizeCarMarketAds } from './carMarketAdsOverview.js';
-import { carMarketWebsite } from './metaAdsRotationWebsite.js';
+import { getCarMarketListingUrl } from './metaAdsRotationWebsite.js';
 import { getFacebookPageToken, resolveFacebookPageAccount } from './facebookAccountRegistry.js';
 
 const GRAPH_VERSION = process.env.META_GRAPH_VERSION ?? 'v23.0';
@@ -457,7 +457,7 @@ const getCarMarketAdPerformance = async (userId: string, limit: number) => {
     reportingStatus: metaAdsReportingStatus(totals),
     adStatusesAvailable,
     overview: report.complete && verified.length === report.ads.length
-      ? summarizeCarMarketAds(verified, window, carMarketWebsite)
+      ? summarizeCarMarketAds(verified, window, link => getCarMarketListingUrl(link) === link)
       : undefined,
     summary: { ...parseAdInsights(totals), ...summarizeAdStatuses(rows) },
     rows: rows.slice(0, limit),

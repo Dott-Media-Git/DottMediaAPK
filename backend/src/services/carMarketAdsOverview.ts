@@ -7,14 +7,15 @@ type WebsiteAd = {
 
 type ReportWindow = { since: string; until: string };
 
-export function summarizeCarMarketAds(ads: WebsiteAd[], window: ReportWindow, website: string) {
+export function summarizeCarMarketAds(ads: WebsiteAd[], window: ReportWindow, website: string | ((link: string) => boolean)) {
   let views = 0;
   let interactions = 0;
   let conversions = 0;
   for (const ad of ads) {
     // The rotation's website creatives are separate ads. Exclude legacy boosts
     // of published posts because their events can also appear in social metrics.
-    if (ad.creative?.object_story_spec?.link_data?.link !== website) continue;
+    const link = ad.creative?.object_story_spec?.link_data?.link;
+    if (!link || (typeof website === 'string' ? link !== website : !website(link))) continue;
     for (const row of ad.overview_report?.data ?? []) {
       if (!row.date_start || !row.date_stop || row.date_start < window.since || row.date_stop > window.until) continue;
       const actions = new Map((row.actions ?? []).map(action => [action.action_type, Number(action.value) || 0]));
