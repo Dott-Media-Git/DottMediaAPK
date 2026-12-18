@@ -16,7 +16,7 @@ export async function getCarMarketRotationConnection() {
   const { facebook, instagram, metaAds } = owner.socialAccounts as Record<string, any>;
   const connection = await connectCarMarketRotation({
     pageId: String(facebook?.pageId ?? ''),
-    username: String(instagram?.username ?? ''),
+    instagramId: String(instagram?.userId ?? ''),
     userToken: String(metaAds?.userAccessToken || metaAds?.accessToken || facebook?.userAccessToken || ''),
   });
   return { ownerId: owner.userId, connection };

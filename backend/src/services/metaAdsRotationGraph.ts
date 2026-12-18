@@ -3,11 +3,11 @@ import sharp from 'sharp';
 import { carMarketAdsAccountId as adAccountId } from './carMarketAdsAccount.js';
 import { isProvidenceImportCaption } from './carmarketVehicleSelection.js';
 import { buildCarMarketWebsiteCreative, getCarMarketListingUrl, carMarketWebsiteHeadline } from './metaAdsRotationWebsite.js';
+import { isExpectedInstagramAccount } from './metaAdsRotationIdentity.js';
 import type { RotationPost } from './metaAdsRotationPlan.js';
 import type { RotationMetaClient } from './metaAdsRotationRunner.js';
 
 const graph = `https://graph.facebook.com/${process.env.META_GRAPH_VERSION ?? 'v23.0'}`;
-const instagramUsername = 'carmarketplace999';
 
 export function rotationError(error: unknown): string {
   if (axios.isAxiosError(error)) {
@@ -23,8 +23,8 @@ export function rotationError(error: unknown): string {
   return error instanceof Error ? error.message : 'Unknown error';
 }
 
-export async function connectCarMarketRotation(input: { pageId: string; userToken: string; username: string }) {
-  if (!/^\d+$/.test(input.pageId) || !input.userToken || input.username.toLowerCase() !== instagramUsername) {
+export async function connectCarMarketRotation(input: { pageId: string; userToken: string; instagramId: string }) {
+  if (!/^\d+$/.test(input.pageId) || !input.userToken || !/^\d+$/.test(input.instagramId)) {
     throw new Error('Car Market Place must have Facebook and Instagram connected.');
   }
 
@@ -39,14 +39,14 @@ export async function connectCarMarketRotation(input: { pageId: string; userToke
 
   const [account, page] = await Promise.all([
     read(adAccountId, { fields: 'id,currency,account_status' }),
-    read(input.pageId, { fields: 'id,access_token,instagram_business_account{id,username}' }),
+    read(input.pageId, { fields: 'id,access_token,instagram_business_account{id}' }),
   ]);
   const instagram = page.instagram_business_account;
   if (account.id !== adAccountId || account.account_status !== 1 || account.currency !== 'USD') {
     throw new Error('The Car Market Place USD ad account is unavailable.');
   }
-  if (page.id !== input.pageId || !page.access_token || !/^\d+$/.test(instagram?.id ?? '') ||
-      instagram.username?.toLowerCase() !== instagramUsername) {
+  if (page.id !== input.pageId || !page.access_token ||
+      !isExpectedInstagramAccount(String(instagram?.id ?? ''), input.instagramId)) {
     throw new Error('Meta could not verify the Car Market Place Page and its linked Instagram account.');
   }
 
