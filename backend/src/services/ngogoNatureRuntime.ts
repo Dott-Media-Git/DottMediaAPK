@@ -6,10 +6,10 @@ import { NGOGO_REPLY_OWNER_ID, NGOGO_REPLY_PAGE_ID, NGOGO_REPLY_USERNAME } from 
 const USER_ID = NGOGO_REPLY_OWNER_ID;
 export const NGOGO_NATURE_PHOTOS_PER_POST = 5;
 const captions = [
-  'Every adventure begins with a little wonder. 🌿✨ Discover Uganda and make Ngogo Safari Lodge part of your next getaway. 📩 Message us to plan your stay.\n\n#NgogoSafariLodge #ExploreUganda #UgandaSafari #VisitUganda #TravelUganda',
-  'Make room for moments you will remember. 🌅🌿 Experience the beauty of Uganda with Ngogo Safari Lodge. 📩 Get in touch to plan your visit.\n\n#NgogoSafariLodge #ExploreUganda #UgandaTravel #SafariMoments #VisitUganda',
-  'A getaway worth dreaming about. ✨🌿 Let Ngogo Safari Lodge be part of your next Uganda adventure. 📩 Send us a message to find out more.\n\n#NgogoSafariLodge #ExploreUganda #UgandaSafari #TravelInspiration #VisitUganda',
-  'Find your next memorable escape in Uganda. 🌿📸 Discover more with Ngogo Safari Lodge. 📩 Message us to start planning.\n\n#NgogoSafariLodge #ExploreUganda #UgandaTravel #SafariInspiration #VisitUganda',
+  'Make Ngogo Safari Lodge your base for an unforgettable Uganda getaway. Wake to the sounds of nature, explore the wild, and return to a warm, peaceful place to unwind. Message us to plan your stay.\n\n#NgogoSafariLodge #UgandaSafari #ExploreUganda #VisitUganda #SafariStay',
+  'Slow down, settle in, and enjoy the quiet beauty of Ngogo. Our cottages make a welcoming retreat after a day exploring Uganda\u2019s landscapes and wildlife. Get in touch to plan your cottage stay.\n\n#NgogoCottages #NgogoSafariLodge #UgandaTravel #ExploreUganda #NatureEscape',
+  'A day in the wild, a peaceful evening at the lodge. Discover a stay that brings Uganda\u2019s natural beauty close while giving you room to relax. Contact Ngogo Safari Lodge to arrange your visit.\n\n#NgogoSafariLodge #UgandaSafari #WildlifeTravel #VisitUganda #SafariExperience',
+  'Your next Uganda escape can be simple: a comfortable cottage, beautiful surroundings, and time to explore. Ask Ngogo Safari Lodge about availability and plan your visit.\n\n#NgogoCottages #NgogoSafariLodge #UgandaGetaway #ExploreUganda #NatureStay',
 ];
 const store: GalleryStore = {
   async get(userId) { return userId === USER_ID ? await supabaseFallbackService.getNatureRotation(userId) as GalleryJob | null : null; },
