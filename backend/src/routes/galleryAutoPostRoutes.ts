@@ -59,6 +59,18 @@ router.post('/', async (req, res, next) => {
     next(error);
   }
 });
+router.post('/resume', async (req, res, next) => {
+  try {
+    const userId = (req as AuthedRequest).authUser!.uid;
+    const job = await galleryAutoPostService.resume(userId);
+    res.set('Cache-Control', 'no-store').json({ job });
+    // Resume the next safe gallery item immediately. If an earlier post was
+    // interrupted, resume() advances past that uncertain item before this call.
+    void galleryAutoPostService.runUser(userId).catch(error => {
+      console.error('[gallery-autopost] resume run failed', { userId, error });
+    });
+  } catch (error) { next(error); }
+});
 router.delete('/', async (req, res, next) => {
   try {
     const job = await galleryAutoPostService.stop((req as AuthedRequest).authUser!.uid);

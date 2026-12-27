@@ -302,9 +302,10 @@ test('mixed gallery sends photos only to compatible accounts', async () => {
 
 test('HTTP handlers validate requests, ignore supplied ownership, and return durable start/stop state', async () => {
   const fixture = setup();
+  const service = new GalleryAutoPostService({ ...fixture.dependencies, continueOnFailure: true });
   const app = express();
   app.use(express.json());
-  app.use('/api/gallery/autopost', createGalleryAutoPostRouter(fixture.service, fixture.dependencies.connected, (req, res, next) => {
+  app.use('/api/gallery/autopost', createGalleryAutoPostRouter(service, fixture.dependencies.connected, (req, res, next) => {
     if (req.header('Authorization') !== 'Bearer test-alice') { res.sendStatus(401); return; }
     (req as AuthedRequest).authUser = { uid: 'alice' } as AuthedRequest['authUser'];
     next();
@@ -327,10 +328,16 @@ test('HTTP handlers validate requests, ignore supplied ownership, and return dur
     assert.equal((await status.json()).job.active, true);
     const stop = await fetch(url, { method: 'DELETE', headers });
     assert.equal((await stop.json()).job.active, false);
-    // The initial background publish may complete before the stop request.
-    const countAtStop = fixture.posts.length;
-    await fixture.service.runDueJobs();
-    assert.equal(fixture.posts.length, countAtStop);
-    assert.ok(countAtStop <= 1);
+    const resume = await fetch(`${url}/resume`, { method: 'POST', headers });
+    assert.equal(resume.status, 200);
+    assert.equal((await resume.json()).job.active, true);
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      if (!(await service.status('alice'))?.runToken) break;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    const countAfterResume = fixture.posts.length;
+    await service.runDueJobs();
+    assert.equal(fixture.posts.length, countAfterResume);
+    assert.ok(countAfterResume <= 2);
   } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
 });

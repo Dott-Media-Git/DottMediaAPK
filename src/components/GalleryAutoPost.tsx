@@ -3,7 +3,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 
 import { colors } from '@constants/colors';
 import { DMButton } from '@components/DMButton';
 import type { MediaLibraryAsset } from '@services/mediaLibrary';
-import { fetchGalleryAutoPost, startGalleryAutoPost, stopGalleryAutoPost, fetchNatureRotation, stopNatureRotation, resumeNatureRotation,
+import { fetchGalleryAutoPost, startGalleryAutoPost, stopGalleryAutoPost, resumeGalleryAutoPost, fetchNatureRotation, stopNatureRotation, resumeNatureRotation,
   type GalleryAutoPostJob, type GalleryAutoPostPlatform, type NatureRotation } from '@services/social';
 
 const names: Record<GalleryAutoPostPlatform, string> = {
@@ -16,12 +16,12 @@ function postingErrorMessage(error: string) {
   const channel = /\bthreads\b/i.test(error) ? 'Threads' : /\binstagram\b/i.test(error) ? 'Instagram'
     : /\bfacebook\b/i.test(error) ? 'Facebook' : 'a connected account';
   if (/media not found|media with id.*cannot be found|code=24.*subcode=4279009/i.test(error)) {
-    return `${channel} could not prepare this photo or video. Check the account before restarting the rotation.`;
+    return `${channel} could not prepare this photo or video. Check the media and account settings.`;
   }
   if (/token|oauth|permission|not connected|authori[sz]/i.test(error)) {
-    return `${channel} needs attention. Check its connection in Social Integrations before restarting.`;
+    return `${channel} needs attention. Check its connection in Social Integrations.`;
   }
-  return `Dotti couldn't complete a post on ${channel}. Check your connected accounts and posting history before restarting.`;
+  return `Dotti couldn't complete this post on ${channel}. Check the connected account and posting history.`;
 }
 
 export function GalleryAutoPost({ assets, uploading }: { assets: MediaLibraryAsset[]; uploading: boolean }) {
@@ -129,6 +129,20 @@ export function GalleryAutoPost({ assets, uploading }: { assets: MediaLibraryAss
     } catch (cause) { if (mounted.current) setError(errorText(cause)); }
     finally { mutating.current = false; if (mounted.current) setBusy(false); }
   };
+  const resume = async () => {
+    if (mutating.current) return;
+    mutating.current = true;
+    version.current += 1;
+    setBusy(true);
+    setError('');
+    try {
+      const response = await resumeGalleryAutoPost();
+      if (!mounted.current) return;
+      setJob(response.job);
+      setNotice('Auto-post resumed. The next safe gallery item is being sent now.');
+    } catch (cause) { if (mounted.current) setError(errorText(cause)); }
+    finally { mutating.current = false; if (mounted.current) setBusy(false); }
+  };
   const changeNatureRotation = async (resume: boolean) => {
     if (natureMutating.current) return;
     natureMutating.current = true;
@@ -171,11 +185,16 @@ export function GalleryAutoPost({ assets, uploading }: { assets: MediaLibraryAss
         <Text style={styles.copy}>{job.platforms.map(platform => names[platform]).join(', ')}</Text>
         <Text style={styles.copy}>{job.runToken ? 'Posting now…' : job.nextRunAt ? `Next post: ${new Date(job.nextRunAt).toLocaleString()}` : ''}</Text>
         <DMButton title="Stop Auto-post" onPress={() => void stop()} loading={busy} style={styles.button} />
-      </> : <DMButton title="Auto-post" onPress={open} style={styles.button}
-        disabled={!loaded || uploading || !assets.length || busy || Boolean(job?.runToken)} />}
+      </> : <View style={{ gap: 8 }}>
+        {job && !job.runToken ? <DMButton title="Resume Auto-post" onPress={() => void resume()} loading={busy} style={styles.button} /> : null}
+        <DMButton title={job ? 'Set up a new Auto-post' : 'Auto-post'} onPress={open} style={styles.button}
+          disabled={!loaded || uploading || !assets.length || busy || Boolean(job?.runToken)} />
+      </View>}
       {!active && job?.runToken ? <Text style={styles.copy}>Finishing the current post…</Text> : null}
       {hasChanged ? <Text style={styles.copy}>Your gallery has changed. Stop and restart Auto-post to use the updated gallery.</Text> : null}
-      {job?.error ? <Text accessibilityRole="alert" style={styles.error}>Auto-post paused: {postingErrorMessage(job.error)}</Text> : null}
+      {job?.error ? <Text accessibilityRole="alert" style={styles.error}>{job.active
+        ? `The last post could not reach every selected account. Auto-post will continue on schedule: ${postingErrorMessage(job.error)}`
+        : `Auto-post paused: ${postingErrorMessage(job.error)}`}</Text> : null}
       {notice ? <Text accessibilityLiveRegion="polite" style={styles.copy}>{notice}</Text> : null}
       {error && !visible ? <View><Text accessibilityRole="alert" style={styles.error}>{error}</Text>
         <Pressable accessibilityRole="button" onPress={() => void refresh()}><Text style={styles.link}>Refresh Auto-post status</Text></Pressable></View> : null}

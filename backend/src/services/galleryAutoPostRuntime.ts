@@ -40,6 +40,10 @@ const store: GalleryStore = {
 
 export const galleryAutoPostService = new GalleryAutoPostService({
   store,
+  // A definite platform rejection must not stop the gallery for every channel.
+  // The job advances to the next item and retries each platform on the next run;
+  // thrown/uncertain results still pause to protect against duplicate publishing.
+  continueOnFailure: true,
   connected: userId => autoPostService.galleryConnectedPlatforms(userId),
   publish: (userId, platform, asset, caption) => autoPostService.publishGalleryAsset(userId, platform, asset, caption),
 });

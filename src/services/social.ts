@@ -301,6 +301,8 @@ export const startGalleryAutoPost = (input: Pick<GalleryAutoPostJob, 'intervalHo
   authedFetch('/api/gallery/autopost', { method: 'POST', body: JSON.stringify(input) });
 export const stopGalleryAutoPost = (): Promise<{ job: GalleryAutoPostJob | null }> =>
   authedFetch('/api/gallery/autopost', { method: 'DELETE' });
+export const resumeGalleryAutoPost = (): Promise<{ job: GalleryAutoPostJob }> =>
+  authedFetch('/api/gallery/autopost/resume', { method: 'POST' });
 export type NatureRotation = { active: boolean; nextRunAt: number | null; count: number; photosPerPost?: number;
   platforms?: GalleryAutoPostPlatform[]; error: string | null };
 export const fetchNatureRotation = (): Promise<{ job: NatureRotation | null }> =>
