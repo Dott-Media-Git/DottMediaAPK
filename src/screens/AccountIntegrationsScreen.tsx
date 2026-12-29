@@ -807,8 +807,9 @@ export const AccountIntegrationsScreen: React.FC = () => {
         while (!sessionData && Date.now() < deadline) {
           await new Promise(resolve => window.setTimeout(resolve, 100));
         }
-        if (!sessionData?.waba_id || !sessionData?.phone_number_id) throw new Error('Meta did not return the WhatsApp account and phone number. Please finish every step and retry.');
-        result = await completeWhatsAppEmbeddedSignup({ code, wabaId: sessionData.waba_id, phoneNumberId: sessionData.phone_number_id, businessId: sessionData.business_id, orgId });
+        const signupData = sessionData as { phone_number_id?: string; waba_id?: string; business_id?: string } | null;
+        if (!signupData?.waba_id || !signupData?.phone_number_id) throw new Error('Meta did not return the WhatsApp account and phone number. Please finish every step and retry.');
+        result = await completeWhatsAppEmbeddedSignup({ code, wabaId: signupData.waba_id, phoneNumberId: signupData.phone_number_id, businessId: signupData.business_id, orgId });
       } finally { window.removeEventListener('message', sessionListener); }
       if (!result.connected) throw new Error(t('Dotti could not confirm the WhatsApp connection.'));
       markSocialConnected('whatsapp');

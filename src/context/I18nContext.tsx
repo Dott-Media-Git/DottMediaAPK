@@ -15,7 +15,7 @@ const I18nContext = createContext<I18nContextValue | undefined>(undefined);
 
 const normalizeLocale = (value?: string): Locale => {
   if (!value) return DEFAULT_LOCALE;
-  return (SUPPORTED_LOCALES as string[]).includes(value) ? (value as Locale) : DEFAULT_LOCALE;
+  return SUPPORTED_LOCALES.includes(value as Locale) ? (value as Locale) : DEFAULT_LOCALE;
 };
 
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {

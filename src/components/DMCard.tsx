@@ -6,9 +6,10 @@ import { colors } from '@constants/colors';
 type DMCardProps = ViewProps & {
   title?: string;
   subtitle?: string;
+  headerRight?: React.ReactNode;
 };
 
-export const DMCard: React.FC<DMCardProps> = ({ title, subtitle, style, children, ...rest }) => (
+export const DMCard: React.FC<DMCardProps> = ({ title, subtitle, headerRight, style, children, ...rest }) => (
   <LinearGradient
     colors={[colors.cardBorderStart, colors.cardBorderEnd]}
     start={{ x: 0, y: 0 }}
@@ -17,7 +18,12 @@ export const DMCard: React.FC<DMCardProps> = ({ title, subtitle, style, children
     {...rest}
   >
     <View style={styles.cardContent}>
-      {title ? <Text style={styles.title}>{title}</Text> : null}
+      {title || headerRight ? (
+        <View style={styles.header}>
+          {title ? <Text style={styles.title}>{title}</Text> : <View />}
+          {headerRight}
+        </View>
+      ) : null}
       {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
       {children}
     </View>
@@ -35,11 +41,18 @@ const styles = StyleSheet.create({
     padding: 20,
     backgroundColor: colors.card
   },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    marginBottom: 8,
+  },
   title: {
     color: colors.text,
     fontWeight: '700',
     fontSize: 16,
-    marginBottom: 8
+    marginBottom: 0
   },
   subtitle: {
     color: colors.subtext,

@@ -74,6 +74,7 @@ type UserSocialProfile = {
 
 export type PlatformLiveMetric = {
   connected: boolean;
+  metricStatus: 'reported' | 'unavailable' | 'not_connected';
   views: number;
   interactions: number;
   engagementRate: number;
@@ -82,6 +83,7 @@ export type PlatformLiveMetric = {
 };
 
 export type LiveSocialMetrics = {
+  dataStatus?: 'reported' | 'degraded';
   generatedAt: string;
   lookbackHours: number;
   summary: {
@@ -108,6 +110,7 @@ export type LiveSocialMetrics = {
 
 const emptyPlatformMetric = (): PlatformLiveMetric => ({
   connected: false,
+  metricStatus: 'not_connected',
   views: 0,
   interactions: 0,
   engagementRate: 0,
@@ -960,7 +963,7 @@ export const fetchFacebookMetric = async (
     const publishToken = await resolveFacebookPageAccessToken(facebookAccount);
     const metricsToken = publishToken || facebookAccount.userAccessToken?.trim() || facebookAccount.accessToken?.trim() || '';
     if (!publishToken) {
-      return { views: 0, interactions: 0 };
+      return { views: 0, interactions: 0, available: false };
     }
     try {
       const basicFields = postId.includes('_')
@@ -969,12 +972,14 @@ export const fetchFacebookMetric = async (
       // Post metadata and reaction summaries can require additional permissions;
       // their failure must not prevent separately authorized insights loading.
       let basicData: any = {};
+      let basicAvailable = false;
       try {
         const basic = await axios.get(`https://graph.facebook.com/${GRAPH_VERSION}/${postId}`, {
           params: { fields: basicFields, access_token: publishToken },
           timeout: 30000,
         });
         basicData = basic.data ?? {};
+        basicAvailable = true;
       } catch {
         // Continue with the independently permitted insights endpoints.
       }
@@ -985,6 +990,7 @@ export const fetchFacebookMetric = async (
       const shares = Number(basicData?.shares?.count ?? 0);
       let views = 0;
       let interactions = Math.max(likes, reactions) + comments + shares;
+      let insightsAvailable = false;
       const analyticsPostId =
         typeof basicData?.page_story_id === 'string' && basicData.page_story_id
           ? basicData.page_story_id
@@ -999,6 +1005,7 @@ export const fetchFacebookMetric = async (
           timeout: 30000,
         });
         views = parseInsightValue(postViews.data, 'post_media_view');
+        insightsAvailable = true;
       } catch {
         // Insights may be unavailable for a particular post or account.
       }
@@ -1012,6 +1019,7 @@ export const fetchFacebookMetric = async (
           timeout: 30000,
         });
         const insightBlock = insights.data;
+        insightsAvailable = true;
         const postClicks = parseInsightValue(insightBlock, 'post_clicks');
         const reactions = parseInsightValue(insightBlock, 'post_reactions_by_type_total');
         const activities = parseInsightValue(insightBlock, 'post_activity_by_action_type');
@@ -1022,9 +1030,9 @@ export const fetchFacebookMetric = async (
         // Optional insights can fail if permission is unavailable; keep base metrics.
       }
 
-      return { views, interactions };
+      return { views, interactions, available: basicAvailable || insightsAvailable };
     } catch {
-      return { views: 0, interactions: 0 };
+      return { views: 0, interactions: 0, available: false };
     }
   });
 };
@@ -1065,7 +1073,7 @@ const fetchFacebookPageMetric = async (
 ) => {
   const pageId = facebookAccount.pageId?.trim();
   const accessToken = await resolveFacebookPageAccessToken(facebookAccount);
-  if (!pageId || !accessToken) return { views: 0, interactions: 0 };
+  if (!pageId || !accessToken) return { views: 0, interactions: 0, available: false };
   const until = Math.floor(Date.now() / 1000);
   const isCurrentDayWindow = Date.now() - cutoffMs <= 26 * 60 * 60 * 1000;
   const queryCutoffMs = isCurrentDayWindow ? cutoffMs - 24 * 60 * 60 * 1000 : cutoffMs;
@@ -1102,10 +1110,11 @@ const fetchFacebookPageMetric = async (
     return {
       views: metricTotal('page_views_total'),
       interactions: metricTotal('page_total_actions'),
+      available: rows.some((row: any) => row?.name === 'page_views_total' || row?.name === 'page_total_actions'),
     };
   } catch (error) {
     console.warn('[socialLive] direct Facebook page insights fetch failed', error);
-    return { views: 0, interactions: 0 };
+    return { views: 0, interactions: 0, available: false };
   }
 };
 
@@ -1115,7 +1124,7 @@ const fetchInstagramAccountMetric = async (
 ) => {
   const accountId = instagramAccount.accountId?.trim();
   const accessToken = instagramAccount.accessToken?.trim();
-  if (!accountId || !accessToken) return { views: 0, interactions: 0 };
+  if (!accountId || !accessToken) return { views: 0, interactions: 0, available: false };
   const { baseUrl, version } = instagramGraphConfig(instagramAccount);
 
   const until = Math.floor(Date.now() / 1000);
@@ -1163,6 +1172,7 @@ const fetchInstagramAccountMetric = async (
     return {
       views: metricTotal('views') || metricTotal('impressions') || metricTotal('reach'),
       interactions: metricTotal('total_interactions') || metricTotal('accounts_engaged'),
+      available: rows.some((row: any) => ['views', 'impressions', 'reach', 'accounts_engaged', 'total_interactions'].includes(String(row?.name))),
     };
   };
 
@@ -1180,7 +1190,7 @@ const fetchInstagramAccountMetric = async (
       fallback: fallbackError instanceof Error ? fallbackError.message : String(fallbackError),
     });
   }
-  return { views: 0, interactions: 0 };
+  return { views: 0, interactions: 0, available: false };
 };
 
 const fetchInstagramMetric = async (
@@ -1239,9 +1249,9 @@ const fetchInstagramMetric = async (
         }
       }
 
-      return { views, interactions };
+      return { views, interactions, available: true };
     } catch {
-      return { views: 0, interactions: 0 };
+      return { views: 0, interactions: 0, available: false };
     }
   });
 };
@@ -1263,9 +1273,9 @@ const fetchThreadsMetric = async (mediaId: string, accessToken: string) => {
         parseInsightArrayValue(rows, 'replies') +
         parseInsightArrayValue(rows, 'reposts') +
         parseInsightArrayValue(rows, 'quotes');
-      return { views, interactions };
+      return { views, interactions, available: Array.isArray(response.data?.data) };
     } catch {
-      return { views: 0, interactions: 0 };
+      return { views: 0, interactions: 0, available: false };
     }
   });
 };
@@ -1276,7 +1286,7 @@ const fetchThreadsAccountMetric = async (
 ) => {
   const accountId = threadsAccount.accountId?.trim();
   const accessToken = threadsAccount.accessToken?.trim();
-  if (!accountId || !accessToken) return { views: 0, interactions: 0, followers: 0 };
+  if (!accountId || !accessToken) return { views: 0, interactions: 0, followers: 0, available: false };
   const until = Math.floor(Date.now() / 1000);
   const since = Math.max(Math.floor(cutoffMs / 1000), until - (30 * 24 * 60 * 60 - 1));
   try {
@@ -1307,10 +1317,11 @@ const fetchThreadsAccountMetric = async (
         metricTotal('reposts') +
         metricTotal('quotes'),
       followers: metricTotal('followers_count'),
+      available: rows.some((row: any) => ['views', 'likes', 'replies', 'reposts', 'quotes', 'followers_count'].includes(String(row?.name))),
     };
   } catch (error) {
     console.warn('[socialLive] direct Threads account insights fetch failed', error instanceof Error ? error.message : String(error));
-    return { views: 0, interactions: 0, followers: 0 };
+    return { views: 0, interactions: 0, followers: 0, available: false };
   }
 };
 
@@ -1395,6 +1406,7 @@ const fetchXMetric = async (
       return {
         views: extractTwitterViews(data),
         interactions: extractTwitterInteractions(data),
+        available: true,
       };
     }
     catch {
@@ -1406,9 +1418,10 @@ const fetchXMetric = async (
         return {
           views: extractTwitterViews(data),
           interactions: extractTwitterInteractions(data),
+          available: true,
         };
       } catch {
-        return { views: 0, interactions: 0 };
+        return { views: 0, interactions: 0, available: false };
       }
     }
   });
@@ -1416,7 +1429,7 @@ const fetchXMetric = async (
 
 const fetchLinkedInMetric = async (shareUrn: string, accessToken: string) => {
   return withPostMetricCache(`linkedin:${shareUrn}`, async () => {
-    if (!shareUrn || !accessToken) return { views: 0, interactions: 0 };
+    if (!shareUrn || !accessToken) return { views: 0, interactions: 0, available: false };
     try {
       const response = await axios.get(`https://api.linkedin.com/v2/socialActions/${encodeURIComponent(shareUrn)}`, {
         headers: {
@@ -1427,10 +1440,10 @@ const fetchLinkedInMetric = async (shareUrn: string, accessToken: string) => {
       });
       const likes = toNumber(response.data?.likesSummary?.totalLikes);
       const comments = toNumber(response.data?.commentsSummary?.aggregatedTotalComments);
-      return { views: 0, interactions: likes + comments };
+      return { views: 0, interactions: likes + comments, available: true };
     } catch (error) {
       console.warn('[socialLive] LinkedIn social action metric fetch failed', error instanceof Error ? error.message : String(error));
-      return { views: 0, interactions: 0 };
+      return { views: 0, interactions: 0, available: false };
     }
   });
 };
@@ -1496,7 +1509,7 @@ const fetchOwnXTimelineMetrics = async (credentials: {
   try {
     const me = await client.v2.me();
     const meId = String(me?.data?.id ?? '').trim();
-    if (!meId) return { views: 0, interactions: 0, postsAnalyzed: 0 };
+    if (!meId) return { views: 0, interactions: 0, postsAnalyzed: 0, available: false };
     const timeline = await client.v2.userTimeline(meId, {
       max_results: 10,
       exclude: ['replies', 'retweets'],
@@ -1513,9 +1526,10 @@ const fetchOwnXTimelineMetrics = async (credentials: {
       views,
       interactions,
       postsAnalyzed: tweets.length,
+      available: true,
     };
   } catch {
-    return { views: 0, interactions: 0, postsAnalyzed: 0 };
+    return { views: 0, interactions: 0, postsAnalyzed: 0, available: false };
   }
 };
 
@@ -1736,6 +1750,7 @@ export async function getLiveSocialMetrics(
     recentWebTrafficRows.forEach(row => mergeCounterMap(sourceRedirectClicks, row.sourceRedirectClicks));
 
     const output: LiveSocialMetrics = {
+      dataStatus: 'reported',
       generatedAt: new Date().toISOString(),
       lookbackHours,
       summary: {
@@ -1754,31 +1769,37 @@ export async function getLiveSocialMetrics(
         facebook: {
           ...emptyPlatformMetric(),
           connected: Boolean(accounts.facebook?.accessToken && accounts.facebook?.pageId),
+          metricStatus: accounts.facebook?.accessToken && accounts.facebook?.pageId ? 'unavailable' : 'not_connected',
           postsAnalyzed: facebookIds.length,
         },
         instagram: {
           ...emptyPlatformMetric(),
           connected: Boolean(accounts.instagram?.accessToken && accounts.instagram?.accountId),
+          metricStatus: accounts.instagram?.accessToken && accounts.instagram?.accountId ? 'unavailable' : 'not_connected',
           postsAnalyzed: instagramIds.length,
         },
         threads: {
           ...emptyPlatformMetric(),
           connected: Boolean(accounts.threads?.accessToken && accounts.threads?.accountId),
+          metricStatus: accounts.threads?.accessToken && accounts.threads?.accountId ? 'unavailable' : 'not_connected',
           postsAnalyzed: threadsIds.length,
         },
         linkedin: {
           ...emptyPlatformMetric(),
           connected: Boolean(accounts.linkedin?.accessToken && accounts.linkedin?.urn),
+          metricStatus: accounts.linkedin?.accessToken && accounts.linkedin?.urn ? 'unavailable' : 'not_connected',
           postsAnalyzed: linkedinIds.length,
         },
         x: {
           ...emptyPlatformMetric(),
           connected: Boolean(getTwitterCredential(accounts)),
+          metricStatus: getTwitterCredential(accounts) ? 'unavailable' : 'not_connected',
           postsAnalyzed: xIds.length,
         },
         web: {
           ...emptyPlatformMetric(),
           connected: webVisitors > 0 || webInteractions > 0 || webRedirectClicks > 0,
+          metricStatus: 'reported',
           views: webVisitors,
           interactions: webInteractions,
           engagementRate: formatRate(webInteractions, webVisitors),
@@ -1796,6 +1817,7 @@ export async function getLiveSocialMetrics(
         fetchFacebookPageMetric(accounts.facebook, cutoffMs),
       ]);
       output.platforms.facebook.views = Math.max(sum(rows.map(row => row.views)), pageMetric.views);
+      output.platforms.facebook.metricStatus = pageMetric.available || rows.some(row => row.available) ? 'reported' : 'unavailable';
       output.platforms.facebook.interactions = Math.max(
         sum(rows.map(row => row.interactions)),
         pageMetric.interactions,
@@ -1814,6 +1836,7 @@ export async function getLiveSocialMetrics(
         fetchInstagramAccountMetric(accounts.instagram, cutoffMs),
       ]);
       output.platforms.instagram.views = Math.max(sum(rows.map(row => row.views)), accountMetric.views);
+      output.platforms.instagram.metricStatus = accountMetric.available || rows.some(row => row.available) ? 'reported' : 'unavailable';
       output.platforms.instagram.interactions = Math.max(
         sum(rows.map(row => row.interactions)),
         accountMetric.interactions,
@@ -1832,6 +1855,7 @@ export async function getLiveSocialMetrics(
           : threadsIds.map(id => fetchThreadsMetric(id, accounts.threads?.accessToken ?? '')),
       );
       output.platforms.threads.views = accountMetric.views || sum(rows.map(row => row.views));
+      output.platforms.threads.metricStatus = accountMetric.available || rows.some(row => row.available) ? 'reported' : 'unavailable';
       output.platforms.threads.interactions = accountMetric.interactions || sum(rows.map(row => row.interactions));
       output.platforms.threads.followers = accountMetric.followers;
       output.platforms.threads.engagementRate = formatRate(
@@ -1840,14 +1864,15 @@ export async function getLiveSocialMetrics(
       );
     }
 
-    if (accounts.linkedin?.accessToken && linkedinIds.length > 0) {
+    if (accounts.linkedin?.accessToken) {
       const creatorAnalytics = await fetchLinkedInCreatorAnalytics(accounts.linkedin.accessToken, cutoffMs);
       const rows = await Promise.all(
-        creatorAnalytics
+        creatorAnalytics || linkedinIds.length === 0
           ? []
           : linkedinIds.map(id => fetchLinkedInMetric(id, accounts.linkedin?.accessToken ?? '')),
       );
       output.platforms.linkedin.views = creatorAnalytics?.views ?? sum(rows.map(row => row.views));
+      output.platforms.linkedin.metricStatus = creatorAnalytics || rows.some(row => row.available) ? 'reported' : 'unavailable';
       output.platforms.linkedin.interactions =
         creatorAnalytics?.interactions ?? sum(rows.map(row => row.interactions));
       output.platforms.linkedin.engagementRate = formatRate(
@@ -1861,6 +1886,7 @@ export async function getLiveSocialMetrics(
       const rows = await Promise.all(xIds.map(id => fetchXMetric(id, twitterCredential)));
       output.platforms.x.views = sum(rows.map(row => row.views));
       output.platforms.x.interactions = sum(rows.map(row => row.interactions));
+      output.platforms.x.metricStatus = rows.some(row => row.available) ? 'reported' : 'unavailable';
       output.platforms.x.engagementRate = formatRate(
         output.platforms.x.interactions,
         output.platforms.x.views,
@@ -1870,6 +1896,7 @@ export async function getLiveSocialMetrics(
       output.platforms.x.views = timelineStats.views;
       output.platforms.x.interactions = timelineStats.interactions;
       output.platforms.x.postsAnalyzed = Math.max(output.platforms.x.postsAnalyzed, timelineStats.postsAnalyzed);
+      output.platforms.x.metricStatus = timelineStats.available ? 'reported' : 'unavailable';
       output.platforms.x.engagementRate = formatRate(timelineStats.interactions, timelineStats.views);
     }
 
@@ -1912,6 +1939,7 @@ export async function getLiveSocialMetrics(
         xFallbackMetric = {
           ...emptyPlatformMetric(),
           connected: true,
+          metricStatus: timelineStats.available ? 'reported' : 'unavailable',
           views: timelineStats.views,
           interactions: timelineStats.interactions,
           engagementRate: formatRate(timelineStats.interactions, timelineStats.views),
@@ -1924,6 +1952,7 @@ export async function getLiveSocialMetrics(
     const summaryInteractions =
       Number(webStats.interactions ?? 0) + Number(xFallbackMetric.interactions ?? 0);
     const fallback: LiveSocialMetrics = {
+      dataStatus: 'degraded',
       generatedAt: new Date().toISOString(),
       lookbackHours,
       summary: {
@@ -1950,6 +1979,7 @@ export async function getLiveSocialMetrics(
             Number(webStats.visitors ?? 0) > 0 ||
             Number(webStats.interactions ?? 0) > 0 ||
             Number(webStats.redirectClicks ?? 0) > 0,
+          metricStatus: 'reported',
           views: Number(webStats.visitors ?? 0),
           interactions: Number(webStats.interactions ?? 0),
           engagementRate: Number(webStats.engagementRate ?? 0),

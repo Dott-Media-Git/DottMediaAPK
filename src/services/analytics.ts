@@ -45,6 +45,7 @@ export type OutboundStats = {
 
 export type LiveSocialPlatformStats = {
   connected: boolean;
+  metricStatus?: 'reported' | 'unavailable' | 'not_connected';
   views: number;
   interactions: number;
   engagementRate: number;
@@ -54,6 +55,7 @@ export type LiveSocialPlatformStats = {
 };
 
 export type LiveSocialStats = {
+  dataStatus?: 'reported' | 'degraded';
   generatedAt: string;
   lookbackHours: number;
   summary: {
@@ -87,41 +89,6 @@ export type ActivityHeatmapDaily = {
   redirectClicks?: number;
 };
 
-const emptyLiveSocialPlatformStats: LiveSocialPlatformStats = {
-  connected: false,
-  views: 0,
-  interactions: 0,
-  engagementRate: 0,
-  conversions: 0,
-  postsAnalyzed: 0,
-  followers: 0,
-};
-
-const emptyLiveSocialStats: LiveSocialStats = {
-  generatedAt: new Date(0).toISOString(),
-  lookbackHours: 72,
-  summary: {
-    views: 0,
-    interactions: 0,
-    engagementRate: 0,
-    conversions: 0,
-  },
-  web: {
-    visitors: 0,
-    interactions: 0,
-    redirectClicks: 0,
-    engagementRate: 0,
-  },
-  platforms: {
-    facebook: { ...emptyLiveSocialPlatformStats },
-    instagram: { ...emptyLiveSocialPlatformStats },
-    threads: { ...emptyLiveSocialPlatformStats },
-    linkedin: { ...emptyLiveSocialPlatformStats },
-    x: { ...emptyLiveSocialPlatformStats },
-    web: { ...emptyLiveSocialPlatformStats },
-  },
-};
-
 const toFiniteNumber = (value: unknown, fallback = 0) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -129,6 +96,9 @@ const toFiniteNumber = (value: unknown, fallback = 0) => {
 
 const normalizePlatform = (value: any): LiveSocialPlatformStats => ({
   connected: Boolean(value?.connected),
+  metricStatus: value?.metricStatus === 'reported' || value?.metricStatus === 'unavailable'
+    ? value.metricStatus
+    : value?.connected ? 'unavailable' : 'not_connected',
   views: toFiniteNumber(value?.views),
   interactions: toFiniteNumber(value?.interactions),
   engagementRate: toFiniteNumber(value?.engagementRate),
@@ -138,6 +108,7 @@ const normalizePlatform = (value: any): LiveSocialPlatformStats => ({
 });
 
 const normalizeLiveSocialStats = (value: any, requestedLookbackHours?: number): LiveSocialStats => ({
+  dataStatus: value?.dataStatus === 'degraded' ? 'degraded' : 'reported',
   generatedAt:
     typeof value?.generatedAt === 'string' && value.generatedAt
       ? value.generatedAt
@@ -581,17 +552,12 @@ export const fetchLiveSocialStats = (
   userId?: string,
   scopeId?: string,
   lookbackHours?: number
-) => {
+): Promise<LiveSocialStats | null> => {
   const query = Number.isFinite(lookbackHours)
     ? `/api/stats/socialLive?lookbackHours=${encodeURIComponent(String(lookbackHours))}`
     : '/api/stats/socialLive';
   return simpleFetch<LiveSocialStats>(query, userId, scopeId).then(stats =>
-    stats
-      ? normalizeLiveSocialStats(stats, lookbackHours)
-      : {
-          ...emptyLiveSocialStats,
-          lookbackHours: Math.max(toFiniteNumber(lookbackHours, emptyLiveSocialStats.lookbackHours), 1),
-        },
+    stats ? normalizeLiveSocialStats(stats, lookbackHours) : null,
   );
 };
 

@@ -284,9 +284,11 @@ export const DashboardScreen: React.FC = () => {
   );
   const [adReport, setAdReport] = useState<{ userId: string; data: AdPerformance } | null>(null);
   const [adPerformanceRefreshError, setAdPerformanceRefreshError] = useState(false);
+  const [dashboardAdAccountId, setDashboardAdAccountId] = useState<string | undefined>();
   const adPerformance = adReport && adReport.userId === state.user?.uid ? adReport.data : emptyAdPerformance;
   const [adPerformanceLoading, setAdPerformanceLoading] = useState(false);
   const [liveSocialLoading, setLiveSocialLoading] = useState(false);
+  const [liveSocialRefreshError, setLiveSocialRefreshError] = useState(false);
   const [selectedRangeKey, setSelectedRangeKey] = useState<ReviewRangeKey>('7d');
   const [rangeMenuOpen, setRangeMenuOpen] = useState(false);
   const [cacheReady, setCacheReady] = useState(initialHasCachedSnapshot);
@@ -591,10 +593,11 @@ export const DashboardScreen: React.FC = () => {
           fetchLiveSocialStats(state.user.uid, analyticsScopeId, LIVE_SOCIAL_ROLLING_HOURS),
           fetchLiveSocialStats(state.user.uid, analyticsScopeId, getHoursSinceMidnight(isCarMarketDashboard)),
         ]);
-        if (mounted && rollingStats) {
+        if (mounted && rollingStats && rollingStats.dataStatus !== 'degraded') {
           setLiveSocialStats(rollingStats);
         }
-        if (mounted && todayStats) {
+        if (mounted) setLiveSocialRefreshError(!rollingStats || rollingStats.dataStatus === 'degraded');
+        if (mounted && todayStats && todayStats.dataStatus !== 'degraded') {
           setTodayLiveSocialStats(todayStats);
         }
       } finally {
@@ -629,7 +632,7 @@ export const DashboardScreen: React.FC = () => {
     const refreshAdPerformance = async () => {
       setAdPerformanceLoading(true);
       try {
-        const response = await fetchAdPerformance(12);
+        const response = await fetchAdPerformance(50, dashboardAdAccountId);
         if (mounted) {
           setAdReport({ userId, data: response.performance ?? emptyAdPerformance });
           setAdPerformanceRefreshError(false);
@@ -651,7 +654,7 @@ export const DashboardScreen: React.FC = () => {
       mounted = false;
       if (timer) clearInterval(timer);
     };
-  }, [state.user?.uid]);
+  }, [dashboardAdAccountId, state.user?.uid]);
 
   const historySeries = useMemo(
     () => analytics.history ?? [],
@@ -747,16 +750,28 @@ export const DashboardScreen: React.FC = () => {
   }, [liveSocialStats.summary.conversions, liveSocialStats.summary.interactions, liveSocialStats.summary.views, liveSocialStats.web.redirectClicks, rollingPerformanceRows, todayDateKey, todayLiveSocialStats]);
 
   const liveSocialSubtitle = useMemo(() => {
+    const connectedMetricsUnavailable = Object.values(liveSocialStats.platforms).some(
+      platform => platform.connected && platform.metricStatus === 'unavailable',
+    );
     if (liveSocialLoading && rollingPerformanceSummary.availableDays === 0) {
       return t('Pulling latest social metrics...');
+    }
+    if (liveSocialRefreshError) {
+      return hasCachedSnapshot
+        ? t('Live metrics could not refresh. Showing the most recent saved dashboard data.')
+        : t('Live metrics could not be loaded. Please refresh to try again.');
+    }
+    if (connectedMetricsUnavailable) {
+      return t('Some connected channels could not report metrics. Their values are shown as unavailable, not zero.');
     }
     if (rollingPerformanceSummary.availableDays > 0 && rollingPerformanceSummary.availableDays < LIVE_SOCIAL_ROLLING_DAYS) {
       return t('All available live data so far since the account started');
     }
     return t('Rolling live total across the last {{days}} days', { days: LIVE_SOCIAL_ROLLING_DAYS });
-  }, [liveSocialLoading, rollingPerformanceSummary.availableDays, t]);
+  }, [hasCachedSnapshot, liveSocialLoading, liveSocialRefreshError, liveSocialStats.platforms, rollingPerformanceSummary.availableDays, t]);
 
   const adSummary = adPerformance.summary;
+  const dashboardAdAccounts = adPerformance.availableAccounts ?? [];
   const formatCurrency = (value: number, currency = adPerformance.currency || 'USD') =>
     `${currency} ${Number(value ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const isCarMarketAds = adPerformance.accountName === 'Car Market Place' || isCarMarketDashboard;
@@ -1241,7 +1256,9 @@ export const DashboardScreen: React.FC = () => {
           </View>
         </View>
         <Text style={styles.liveSnapshotHint}>
-          {t('Channel rows below reflect the latest connected-channel snapshot.')}
+          {liveSocialRefreshError && hasCachedSnapshot
+            ? t('Channel rows below reflect the last saved snapshot.')
+            : t('Channel rows below reflect the latest connected-channel snapshot.')}
         </Text>
         {isBwinbetAccount ? (
           <View style={styles.liveSummaryRow}>
@@ -1270,7 +1287,7 @@ export const DashboardScreen: React.FC = () => {
                   </Text>
                 </View>
                 <Text style={styles.livePlatformMetrics}>
-                  {row.key === 'linkedin' ? t('Impressions') : t('Views')}: {formatCount(row.views)} | {t('Interactions')}: {formatCount(row.interactions)} | {t('Engagement')}:{' '}
+                  {row.key === 'linkedin' ? t('Impressions') : t('Views')}: {row.metricStatus === 'reported' ? formatCount(row.views) : '—'} | {t('Interactions')}: {row.metricStatus === 'reported' ? formatCount(row.interactions) : '—'} | {t('Engagement')}:{' '}
                   {row.engagementRate.toFixed(2)}% | {t('Conversions')}: {formatCount(row.conversions)}
                   {row.key === 'threads' && Number(row.followers ?? 0) > 0
                     ? ` | ${t('Followers')}: ${formatCount(Number(row.followers ?? 0))}`
@@ -1307,6 +1324,29 @@ export const DashboardScreen: React.FC = () => {
               : t('Live Meta ads performance for this account')
         }
       >
+        {dashboardAdAccounts.length > 1 ? (
+          <View style={styles.adAccountPicker}>
+            <Text style={styles.liveSnapshotHint}>{t('Choose the ad account to report:')}</Text>
+            <View style={styles.adAccountOptions}>
+              {dashboardAdAccounts.map(account => {
+                const selected = adPerformance.accountId === account.id;
+                return (
+                  <TouchableOpacity
+                    key={account.id}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    style={[styles.adAccountOption, selected && styles.adAccountOptionSelected]}
+                    onPress={() => setDashboardAdAccountId(account.id)}
+                  >
+                    <Text style={[styles.adAccountOptionText, selected && styles.adAccountOptionTextSelected]}>
+                      {account.name || account.id}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
         <View style={styles.liveSummaryRow}>
           <View style={styles.liveSummaryItem}>
             <Text style={styles.liveSummaryLabel}>{t('Spend')}</Text>
@@ -1707,6 +1747,36 @@ const styles = StyleSheet.create({
   },
   metricChipTextActive: {
     color: colors.background
+  },
+  adAccountPicker: {
+    marginBottom: 12,
+  },
+  adAccountOptions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginTop: 8,
+  },
+  adAccountOption: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    backgroundColor: colors.backgroundAlt,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginRight: 8,
+    marginBottom: 8,
+  },
+  adAccountOptionSelected: {
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
+  },
+  adAccountOptionText: {
+    color: colors.subtext,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  adAccountOptionTextSelected: {
+    color: colors.background,
   },
   chartFrame: {
     backgroundColor: colors.cardOverlay,

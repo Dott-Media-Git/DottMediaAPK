@@ -16,7 +16,7 @@ test('post views still load when Meta denies reaction summary fields', async () 
   }) as typeof axios.get;
   try {
     const result = await fetchFacebookMetric('test-page_test-post', { pageId: 'test-page', accessToken: 'test-token' });
-    assert.deepEqual(result, { views: 2, interactions: 0 });
+    assert.deepEqual(result, { views: 2, interactions: 0, available: true });
     assert.ok(calls.includes('post_media_view'));
   } finally {
     axios.get = original;
