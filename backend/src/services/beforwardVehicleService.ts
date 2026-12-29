@@ -157,6 +157,22 @@ async function getUsdUgxRate() {
   return ugxRateRequest;
 }
 
+async function withVerifiedUgxPrice(vehicle: BeforwardVehicle): Promise<BeforwardVehicle> {
+  const source = String(vehicle.source ?? '').toLowerCase();
+  const priceIsEstimated = source.includes('milele') || source.includes('be forward');
+  if (!priceIsEstimated && Number.isFinite(vehicle.priceUgx) && Number(vehicle.priceUgx) > 0) return vehicle;
+
+  const priceUsd = Number(String(vehicle.priceUsd ?? '').replace(/[^\d.]/g, ''));
+  if (!Number.isFinite(priceUsd) || priceUsd <= 0) return { ...vehicle, priceUgx: undefined };
+  try {
+    const exchange = await getUsdUgxRate();
+    return { ...vehicle, priceUgx: Math.round(priceUsd * exchange.rate) };
+  } catch {
+    // A stale/default conversion is not sufficient to pass the price gate.
+    return { ...vehicle, priceUgx: undefined };
+  }
+}
+
 export function extractCarmarketListingPrice(text: string) {
   const ugx = text.match(/\blisted\s+(?:for sale|for rent)\s+at\s+UGX\s*([\d,]+(?:\.\d+)?)/i)?.[1];
   const usd = text.match(/\blisted\s+(?:for sale|for rent)\s+at\s+\$\s*([\d,]+(?:\.\d+)?)/i)?.[1];
@@ -288,15 +304,13 @@ export async function fetchBeforwardVehicle(url: string): Promise<BeforwardVehic
 
 async function pickCarbarnPage(page: number, options: { recentStockNos?: Set<string> } = {}): Promise<BeforwardVehicle> {
   const html = await fetchHtml(`https://www.carbarn.ug/cars${page > 1 ? `?page=${page}` : ""}`);
-  let fallback: BeforwardVehicle | null = null;
-  for (const vehicle of parseCarbarnEmbeddedVehicles(html)) {
+  for (const rawVehicle of parseCarbarnEmbeddedVehicles(html)) {
+    const vehicle = await withVerifiedUgxPrice(rawVehicle);
     if (hasRecentCarmarketStock(vehicle.stockNo, options.recentStockNos)) continue;
     if (vehicle.images.length > 0 && isEligibleCarmarketVehicle(vehicle)) {
       if (isHighValueCarmarketVehicle(vehicle)) return vehicle;
-      fallback ??= vehicle;
     }
   }
-  if (fallback) return fallback;
   const $ = cheerio.load(html);
   const scripts = $('script[type="application/ld+json"]')
     .toArray()
@@ -320,7 +334,7 @@ async function pickCarbarnPage(page: number, options: { recentStockNos?: Set<str
         const amount = Number(item?.offers?.price);
         const currency = String(item?.offers?.priceCurrency ?? '').toUpperCase();
         if (!Number.isFinite(amount) || amount <= 0 || !['USD', 'UGX'].includes(currency)) continue;
-        const vehicle = {
+        const vehicle = await withVerifiedUgxPrice({
           title: title.trim() || 'Carbarn vehicle',
           stockNo: `CARBARN-${stockNo}`,
           priceUsd: currency === 'USD' ? String(amount) : undefined,
@@ -334,15 +348,13 @@ async function pickCarbarnPage(page: number, options: { recentStockNos?: Set<str
             transmission: String(item?.vehicleTransmission ?? '').trim(),
             color: String(item?.color ?? '').trim(),
           },
-        };
+        });
         if (isHighValueCarmarketVehicle(vehicle)) return vehicle;
-        fallback ??= vehicle;
       }
     } catch {
       // Try the next structured data block.
     }
   }
-  if (fallback) return fallback;
   throw new Error('No usable Carbarn vehicle listing found');
 }
 
@@ -352,9 +364,13 @@ async function pickCarbarnVehicle(options: { recentStockNos?: Set<string> } = {}
     .filter(vehicle => Boolean(vehicle.priceUgx || vehicle.priceUsd));
   if (!vehicles.length) throw new Error('No unseen priced vehicle in the recent Carbarn pages');
   const rate = await getUsdUgxRate().then(data => data.rate).catch(() => 0);
-  return vehicles.find(vehicle => isHighValueCarmarketVehicle({
-    priceUgx: vehicle.priceUgx || Number(vehicle.priceUsd ?? '') * rate,
-  })) ?? vehicles[0];
+  const eligible = vehicles.map(vehicle => ({
+    ...vehicle,
+    priceUgx: vehicle.priceUgx || (rate ? Number(vehicle.priceUsd ?? '') * rate : undefined),
+  }));
+  const selected = eligible.find(isHighValueCarmarketVehicle);
+  if (!selected) throw new Error('No Carbarn listing meets the UGX 100 million minimum');
+  return selected;
 }
 
 async function fetchMileleVehicle(url: string): Promise<BeforwardVehicle> {
@@ -406,7 +422,8 @@ async function pickMileleVehicle(options: { recentStockNos?: Set<string> } = {})
   const ordered = [...eligible.filter(link => /\/rhd-/i.test(link)), ...eligible.filter(link => !/\/rhd-/i.test(link))];
   const vehicles = (await Promise.allSettled(ordered.slice(0, 8).map(fetchMileleVehicle)))
     .flatMap(result => result.status === 'fulfilled' && isEligibleCarmarketVehicle(result.value) ? [result.value] : []);
-  const vehicle = vehicles.find(isHighValueCarmarketVehicle) ?? vehicles[0];
+  const pricedVehicles = await Promise.all(vehicles.map(withVerifiedUgxPrice));
+  const vehicle = pricedVehicles.find(isHighValueCarmarketVehicle);
   if (!vehicle) throw new Error('No unseen priced Milele vehicle with a verified gallery');
   return vehicle;
 }
@@ -494,7 +511,6 @@ async function pickCarmarketAppVehicle(options: { recentStockNos?: Set<string> }
   if (!links.length) throw new Error('No unseen public CarMarketplace listings found');
 
   const errors: string[] = [];
-  let fallback: BeforwardVehicle | null = null;
   let exchangeRate: number | undefined;
   if (candidates.size) exchangeRate = await getUsdUgxRate().then(data => data.rate).catch(() => undefined);
   const knownValue = (url: string) => {
@@ -515,14 +531,13 @@ async function pickCarmarketAppVehicle(options: { recentStockNos?: Set<string> }
           vehicle.priceUsd = candidate.priceUsd;
         }
       }
-      if ((!vehicle.priceUgx && !vehicle.priceUsd) || !isEligibleCarmarketVehicle(vehicle)) continue;
-      if (isHighValueCarmarketVehicle({ priceUgx: vehicle.priceUgx ?? (exchangeRate ? Number(vehicle.priceUsd) * exchangeRate : undefined) })) return vehicle;
-      fallback ??= vehicle;
+      if (!isEligibleCarmarketVehicle(vehicle)) continue;
+      const pricedVehicle = await withVerifiedUgxPrice(vehicle);
+      if (isHighValueCarmarketVehicle(pricedVehicle)) return pricedVehicle;
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));
     }
   }
-  if (fallback) return fallback;
   throw new Error(['No eligible CarMarketplace listing found', ...errors].join('; '));
 }
 
@@ -537,7 +552,6 @@ export async function pickBeforwardVehicle(options: {
       normalizeUrl(match[1]),
     ),
   );
-  let fallback: BeforwardVehicle | null = null;
   for (const link of links) {
     // Model names are available in listing URLs; avoid fetching economy cars.
     const modelTitle = link.replace(BASE_URL, '').split('/').slice(1, 3).join(' ').replace(/-/g, ' ');
@@ -545,16 +559,14 @@ export async function pickBeforwardVehicle(options: {
     const stockNo = link.match(/\/([a-z]{2}\d{6})\//i)?.[1]?.toUpperCase();
     if (stockNo && options.recentStockNos?.has(stockNo)) continue;
     try {
-      const vehicle = await fetchBeforwardVehicle(link);
+      const vehicle = await withVerifiedUgxPrice(await fetchBeforwardVehicle(link));
       if (vehicle.images.length > 1 && isEligibleCarmarketVehicle(vehicle)) {
         if (isHighValueCarmarketVehicle(vehicle)) return vehicle;
-        fallback ??= vehicle;
       }
     } catch {
       // Try the next listing.
     }
   }
-  if (fallback) return fallback;
   throw new Error('No usable BE FORWARD vehicle listing found');
 }
 
@@ -596,11 +608,16 @@ export async function pickCarmarketVehicle(options: {
     const source = sources[index];
     try {
       const vehicle = await source.pick(options);
-      if (source.key === 'carbarn') {
-        const detailHtml = await fetchHtml(vehicle.url);
-        vehicle.description = extractVehicleDescription(detailHtml, 'Carbarn Uganda');
+      const verifiedVehicle = await withVerifiedUgxPrice(vehicle);
+      if (!isHighValueCarmarketVehicle(verifiedVehicle)) {
+        errors.push(`${source.key}: no verified listing at or above UGX ${CARMARKET_HIGH_VALUE_MIN_UGX.toLocaleString('en-US')}`);
+        continue;
       }
-      return vehicle;
+      if (source.key === 'carbarn') {
+        const detailHtml = await fetchHtml(verifiedVehicle.url);
+        verifiedVehicle.description = extractVehicleDescription(detailHtml, 'Carbarn Uganda');
+      }
+      return verifiedVehicle;
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));
     }

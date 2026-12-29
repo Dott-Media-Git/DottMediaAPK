@@ -14,10 +14,12 @@ export function hasRecentCarmarketStock(stockNo: string | null | undefined, rece
 export const CARMARKET_AUTOPOST_SOURCES = ['carmarketplace', 'carbarn', 'milele', 'providence'] as const;
 export const isProvidenceImportCaption = (caption?: string) => Boolean(caption?.includes('Import on request through Providence Auto.'));
 
-const configuredHighValueMinimum = Number(process.env.CARMARKET_HIGH_VALUE_MIN_UGX ?? 100_000_000);
+const REQUIRED_CARMARKET_MINIMUM_UGX = 100_000_000;
+const configuredHighValueMinimum = Number(process.env.CARMARKET_HIGH_VALUE_MIN_UGX ?? REQUIRED_CARMARKET_MINIMUM_UGX);
+// Configuration may raise the business minimum but cannot lower it.
 export const CARMARKET_HIGH_VALUE_MIN_UGX = Number.isFinite(configuredHighValueMinimum)
-  ? Math.max(configuredHighValueMinimum, 0)
-  : 100_000_000;
+  ? Math.max(configuredHighValueMinimum, REQUIRED_CARMARKET_MINIMUM_UGX)
+  : REQUIRED_CARMARKET_MINIMUM_UGX;
 
 export function isHighValueCarmarketVehicle(vehicle: { priceUgx?: number }): boolean {
   return Number.isFinite(vehicle.priceUgx) && Number(vehicle.priceUgx) >= CARMARKET_HIGH_VALUE_MIN_UGX;
